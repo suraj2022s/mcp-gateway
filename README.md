@@ -12,7 +12,7 @@ make bootstrap && make cluster-up && make images && make store-up && make platfo
 ```
 
 The last command asserts every requirement against the live cluster and prints a
-pass/fail table. The current result is **26 passed, 0 failed**.
+pass/fail table. The current result is **28 passed, 0 failed**.
 
 ---
 
@@ -266,8 +266,8 @@ docs/                  system design, MCP internals, threat model, production
 ## Tests
 
 ```bash
-make verify                                    # 26 assertions against the live cluster
-cd services/gateway  && npm test               # 51 unit tests
+make verify                                    # 28 assertions against the live cluster
+cd services/gateway  && npm test               # 56 unit tests
 cd services/woo-mcp  && npm test               # 15 unit tests
 cd services/dashboard && npx tsc --noEmit      # typecheck
 make lint                                      # helm lint + render both charts

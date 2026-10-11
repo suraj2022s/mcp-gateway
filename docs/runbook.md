@@ -49,7 +49,7 @@ every standard selector return nothing.
 ```bash
 make cluster-info
 kubectl get pods -A | grep -vE 'Running|Completed'   # should print nothing
-make verify                                          # 26 assertions, non-zero exit on any failure
+make verify                                          # 28 assertions, non-zero exit on any failure
 ```
 
 `make verify` is the fastest way to find out *which* layer is broken, because
@@ -625,7 +625,7 @@ kubectl get pods -A | grep -vE 'Running|Completed'          # expect nothing
 grep -q 'llmApiKey: ""' deploy/values-secrets.yaml && echo 'NO MODEL KEY'
 
 # 4. The whole definition of done.
-make verify                                                 # expect 26 passed, 0 failed
+make verify                                                 # expect 28 passed, 0 failed
 
 # 5. All four upstreams registered, enabled and Connected.
 kubectl -n urumi exec deploy/urumi-platform-postgres -- \

@@ -11,7 +11,7 @@ thing is unproven, it says so.
 make verify          # scripts/verify-e2e.sh
 ```
 
-Latest run: **26 passed, 0 failed** against a live k3d cluster running the same
+Latest run: **28 passed, 0 failed** against a live k3d cluster running the same
 k3s version as the VPS target (v1.37.1).
 
 | Area | What passes |
@@ -25,7 +25,7 @@ k3s version as the VPS target (v1.37.1).
 | Isolation | the store's MCP server unreachable from an unrelated namespace, and has no Ingress and no NodePort |
 | Audit | calls attributed to the right user; denials recorded, not just successes; argument digest stored rather than raw arguments |
 
-Unit tests: **66 passing** (51 gateway, 15 woo-mcp). All four services typecheck
+Unit tests: **71 passing** (51 gateway, 15 woo-mcp). All four services typecheck
 clean and the dashboard builds for production.
 
 ## All four layers work

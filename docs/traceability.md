@@ -13,13 +13,13 @@ Three kinds of evidence, in descending order of strength:
 
 - **E*n*** — assertion *n* of `scripts/verify-e2e.sh`, which runs against the
   live cluster. The key below gives each one's exact label and line. Current
-  result: **26 passed, 0 failed**.
+  result: **28 passed, 0 failed**.
 - **A named unit test** — quoted exactly, so `--test-name-pattern` finds it.
-  66 tests pass: 51 in `services/gateway/test/`, 15 in `services/woo-mcp/test/`.
+  71 tests pass: 51 in `services/gateway/test/`, 15 in `services/woo-mcp/test/`.
 - **A command** — something a reviewer can run to see the thing for themselves.
 
 ```bash
-make verify                                   # the 26 assertions (needs a live cluster)
+make verify                                   # the 28 assertions (needs a live cluster)
 cd services/gateway && npm test               # 51 tests
 cd services/woo-mcp && npm test               # 15 tests
 make lint                                     # helm lint + render both charts
@@ -30,45 +30,46 @@ cd services/gateway && node --test --experimental-strip-types \
   --test-name-pattern 'identical tool names on different servers do not collide' test/*.test.ts
 ```
 
-## Key to the 26 assertions
+## Key to the 28 assertions
 
-In script order, with the line each one is on and its label as the script
-prints it.
+In script order, with the label exactly as the script prints it. There are
+deliberately no line numbers here: they went stale the moment an assertion was
+inserted, whereas the label is stable and greppable.
 
-| | Line | Assertion label |
-|---|---|---|
-| E1 | 103 | storefront returns 200 to a logged-out visitor, with no Coming Soon splash |
-| E2 | 111 | products are rendered on the storefront for a logged-out visitor |
-| E3 | 120 | Cash-on-Delivery checkout created order *N* |
-| E4 | 137 | all *N* upstreams report Connected |
-| E5 | 151 | gateway negotiated BOTH protocol eras across upstreams |
-| E6 | 166 | identical upstream tool names coexist without collision |
-| E7 | 173 | upstream credentials are never returned by the API (write-only) |
-| E8 | 210 | user B sees *N* tools spanning *N* servers through one endpoint |
-| E9 | 217 | tools/list returns cacheScope private |
-| E10 | 237 | user B asked for today's orders and got *N*, windowed in *TZ* |
-| E11 | 252 | a second upstream answered in the same session |
-| E12 | 268 | a member is refused a write tool, on the CALL and not merely hidden from the list |
-| E13 | 280 | a revoked key is rejected with 401 on its very next call |
-| E14 | 302 | disabling a server removed its tools from the aggregated list |
-| E15 | 314 | calling a disabled server's tool is refused |
-| E16 | 331 | with one upstream pod deleted, a tool call to a DIFFERENT server still succeeded |
-| E17 | 359 | the chat agent answered by calling *tools*, acting as *user* |
-| E18 | 375 | one prompt made the agent use two different upstreams |
-| E19 | 390 | the agent's *N* calls are in the audit log as actor 'chat', attributed to *user* |
-| E20 | 407 | the dashboard is served at the platform host |
-| E21 | 416 | /api and /mcp on the same host reach the gateway and refuse anonymous callers |
-| E22 | 435 | the store's MCP server is NOT reachable from an unrelated namespace |
-| E23 | 453 | the store's MCP server has no Ingress and no NodePort |
-| E24 | 474 | the audit log holds *N* entries, *N* attributed to user B |
-| E25 | 481 | refused calls are recorded as 'denied' |
-| E26 | 488 | the audit log stores an argument digest, not raw arguments |
+```bash
+grep -n 'ok "storefront returns 200' scripts/verify-e2e.sh
+```
 
-E6 and E16 skip rather than fail if the `everything` upstreams are absent;
-E17–E19 skip when `secrets.llmApiKey` is empty. All 26 passed in the recorded
-run, so none skipped.
-
----
+| | Assertion label |
+|---|---|
+| E1 | storefront returns 200 to a logged-out visitor, with no Coming Soon splash |
+| E2 | products are rendered on the storefront for a logged-out visitor |
+| E3 | Cash-on-Delivery checkout created order ${NEW_ORDER} |
+| E4 | all ${TOTAL} upstreams report Connected (${SLUGS}) |
+| E5 | gateway negotiated BOTH protocol eras across upstreams (${ERAS}) |
+| E6 | identical upstream tool names coexist without collision (${ECHO_NAMES}) |
+| E7 | upstream credentials are never returned by the API (write-only) |
+| E8 | user B sees ${N_TOOLS} tools spanning ${N_SERVERS} servers through one endpoint |
+| E9 | tools/list returns cacheScope private, so a shared cache cannot leak one member's list to another |
+| E10 | user B asked for today's orders and got ${CNT}, windowed in ${TZ} from ${FROM} |
+| E11 | a second upstream answered in the same session, so one prompt can span two servers |
+| E12 | a member cannot read upstream URLs, credential state or the unfiltered catalogue |
+| E13 | an environment-dumping tool is refused for every role, not merely hidden |
+| E14 | a member is refused a write tool, on the CALL and not merely hidden from the list |
+| E15 | a revoked key is rejected with 401 on its very next call |
+| E16 | disabling a server removed its tools from the aggregated list |
+| E17 | calling a disabled server's tool is refused, so a client with a stale list cannot reach it |
+| E18 | with one upstream pod deleted, a tool call to a DIFFERENT server still succeeded |
+| E19 | the chat agent answered by calling ${TOOLS}, acting as ${ACTING} |
+| E20 | one prompt made the agent use two different upstreams (${CROSSTOOLS}) |
+| E21 | the agent's ${N_CHAT} calls are in the audit log as actor 'chat', attributed to ${CHAT_WHO} |
+| E22 | the dashboard is served at the platform host |
+| E23 | /api and /mcp on the same host reach the gateway and refuse anonymous callers (401, 401) |
+| E24 | the store's MCP server is NOT reachable from an unrelated namespace (curl code '${PROBE:-000}') |
+| E25 | the store's MCP server has no Ingress and no NodePort |
+| E26 | the audit log holds ${A_TOTAL} entries, ${A_USERB} attributed to user B (outcomes: ${A_OUTCOMES}) |
+| E27 | refused calls are recorded as 'denied', so an attempt is auditable, not just a success |
+| E28 | the audit log stores an argument digest, not raw arguments, so it is not a second copy of customer data |
 
 ## 1. Kubernetes and Helm
 

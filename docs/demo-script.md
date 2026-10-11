@@ -22,7 +22,7 @@ make cluster-info
 kubectl get pods -A | grep -v Running | grep -v Completed   # should be empty
 
 # 3. The whole definition of done passes.
-make verify                                                 # 26 passed, 0 failed
+make verify                                                 # 28 passed, 0 failed
 
 # 4. The chat agent has a model key and answers.
 grep -q 'llmApiKey: ""' deploy/values-secrets.yaml && echo "NO KEY SET — fix this"
