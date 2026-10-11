@@ -267,7 +267,8 @@ services/gateway/      MCP endpoint, upstream manager, REST API, chat agent
 services/dashboard/    React dashboard
 services/wordpress/    WordPress + WP-CLI + pinned WooCommerce, one image
 deploy/                values files, k3d cluster config
-scripts/               verify-e2e.sh, checkout-cod.sh, build-images.sh, vps-install.sh
+scripts/               verify-e2e.sh, checkout-cod.sh, build-images.sh,
+                       vps-install.sh, netpol-proof.sh, fix-low-mtu-network.sh
 docs/                  traceability, system design, MCP internals, threat
                        model, runbook, production, demo script
 ```

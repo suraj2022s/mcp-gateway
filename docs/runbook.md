@@ -347,6 +347,51 @@ means the pod is genuinely not coming back.
 images with their dependencies already inside, so none of them has this
 property.
 
+### Egress fails on a hotspot or VPN, and every layer looks correct
+
+Symptoms, in the order they confuse people:
+
+- the chat agent reports it could not open a connection to the model provider
+- an `everything` pod never becomes ready and its log is empty
+- DNS resolves correctly from inside the pod
+- a TCP connect to the destination succeeds
+- the NetworkPolicy permits the traffic and routing is intact
+- it looks intermittent, and some hosts work while others do not
+
+That combination is a **path MTU smaller than 1500**, which is normal on a
+mobile hotspot, a VPN, or any tunnelled uplink. WSL, Docker and k3d all
+configure 1500 anyway, and Path MTU Discovery cannot correct it because the
+ICMP "fragmentation needed" replies that would signal the smaller path are
+usually filtered. Small packets therefore get through, which is why DNS and the
+TCP handshake succeed, and large ones are silently dropped, which is why the TLS
+handshake and the real response hang. Whether a given host fails depends on how
+big its certificate chain happens to be, which is where the apparent randomness
+comes from.
+
+Measure it rather than guessing:
+
+```bash
+make fix-mtu          # probes the real path MTU and prints what it would change
+```
+
+Apply it as root inside WSL, because it changes interfaces and iptables:
+
+```bash
+wsl -d Ubuntu -u root -- bash /mnt/d/urimi/scripts/fix-low-mtu-network.sh
+```
+
+The script lowers the MTU on the WSL uplink, the Docker bridges and the k3d
+nodes, and then clamps TCP MSS on each node. The clamp is the part that matters
+for a cluster that is already running: a pod keeps the MTU its interface was
+created with, so without it the pod keeps advertising a segment size too large
+for the path and the fix appears to have done nothing.
+
+None of it persists. WSL restores `eth0` on boot and a k3d node restart resets
+both its MTU and its iptables rules, so re-run after either. The observed case
+on this project was a path MTU of 1300 against interfaces set to 1500, which
+took the end-to-end suite from 26 of 28 to 28 of 28 with no change to any
+chart or service.
+
 ---
 
 ## The bootstrap Job fails
