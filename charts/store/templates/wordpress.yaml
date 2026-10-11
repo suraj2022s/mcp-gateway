@@ -1,0 +1,220 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "store.fullname" . }}-wp-content
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with .Values.wordpress.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.wordpress.persistence.size }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "store.fullname" . }}-php
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+data:
+  uploads.ini: |
+    memory_limit = {{ .Values.wordpress.php.memoryLimit }}
+    upload_max_filesize = {{ .Values.wordpress.php.uploadMaxFilesize }}
+    post_max_size = {{ .Values.wordpress.php.postMaxSize }}
+    max_execution_time = 120
+---
+{{- if .Values.mcp.allowAppPasswordsOverHttp }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "store.fullname" . }}-muplugin
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+data:
+  {{/*
+    WordPress core gates Application Passwords with:
+        return is_ssl() || 'local' === wp_get_environment_type();
+    In-cluster traffic is plain HTTP, so without this filter the MCP server
+    cannot authenticate at all. We use the documented filter rather than
+    WP_ENVIRONMENT_TYPE=local, so production does not run with a development
+    environment flag.
+
+    This is safe only because NetworkPolicy restricts who can reach WordPress
+    at all: the ingress controller and this store's MCP server. That argument is
+    recorded in docs/threat-model.md.
+  */}}
+  000-urumi-app-passwords.php: |
+    <?php
+    /**
+     * Plugin Name: Urumi — allow Application Passwords over in-cluster HTTP
+     * Description: WordPress disables Application Passwords unless is_ssl().
+     *              In-cluster traffic between the MCP server and WordPress is
+     *              plain HTTP on a ClusterIP Service fenced by NetworkPolicy,
+     *              so we re-enable them explicitly instead of faking TLS.
+     */
+    add_filter( 'wp_is_application_passwords_available', '__return_true' );
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "store.wordpress.service" . }}
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "store.wordpress.selectorLabels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "store.fullname" . }}-wordpress
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.wordpress.replicas }}
+  strategy:
+    # The wp-content PVC is ReadWriteOnce, so a rolling update would deadlock
+    # waiting for a second pod to mount a volume the first still holds.
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "store.wordpress.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "store.labels" . | nindent 8 }}
+        {{- include "store.wordpress.selectorLabels" . | nindent 8 }}
+      annotations:
+        # Roll the pod when PHP settings or the mu-plugin toggle change.
+        # We hash the VALUES, not the rendered template: a template that hashes
+        # the file it lives in recurses until Helm gives up.
+        checksum/php-config: {{ .Values.wordpress.php | toYaml | sha256sum | trunc 16 }}
+        checksum/muplugin: {{ .Values.mcp.allowAppPasswordsOverHttp | toString | sha256sum | trunc 16 }}
+    spec:
+      securityContext:
+        # www-data in the Debian-based Apache image. The CLI image uses 82, which
+        # is why the bootstrap Job pins 33 explicitly — a mismatch fails every
+        # write to this shared PVC.
+        fsGroup: 33
+      initContainers:
+        {{- include "store.waitForDb" . | nindent 8 }}
+      containers:
+        - name: wordpress
+          image: "{{ .Values.image.wordpress.repository }}:{{ .Values.image.wordpress.tag }}"
+          imagePullPolicy: {{ .Values.image.wordpress.pullPolicy }}
+          env:
+            - name: WORDPRESS_DB_HOST
+              value: {{ include "store.mariadb.service" . }}
+            - name: WORDPRESS_DB_NAME
+              value: {{ .Values.mariadb.database | quote }}
+            - name: WORDPRESS_DB_USER
+              value: {{ .Values.mariadb.user | quote }}
+            - name: WORDPRESS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "store.secretName" . }}
+                  key: mariadb-password
+            {{- range $k, $v := dict "WORDPRESS_AUTH_KEY" "wp-auth-key" "WORDPRESS_SECURE_AUTH_KEY" "wp-secure-auth-key" "WORDPRESS_LOGGED_IN_KEY" "wp-logged-in-key" "WORDPRESS_NONCE_KEY" "wp-nonce-key" "WORDPRESS_AUTH_SALT" "wp-auth-salt" "WORDPRESS_SECURE_AUTH_SALT" "wp-secure-auth-salt" "WORDPRESS_LOGGED_IN_SALT" "wp-logged-in-salt" "WORDPRESS_NONCE_SALT" "wp-nonce-salt" }}
+            - name: {{ $k }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "store.secretName" $ }}
+                  key: {{ $v }}
+            {{- end }}
+            {{/*
+              WP_HOME and WP_SITEURL must match the browser-visible origin,
+              including a non-standard port, or WordPress redirects to its
+              canonical URL and breaks assets, the REST API and probes.
+            */}}
+            - name: WORDPRESS_CONFIG_EXTRA
+              value: |
+                define('WP_HOME', '{{ include "store.siteUrl" . }}');
+                define('WP_SITEURL', '{{ include "store.siteUrl" . }}');
+                define('DISALLOW_FILE_EDIT', true);
+                define('WP_AUTO_UPDATE_CORE', false);
+          ports:
+            - name: http
+              containerPort: 80
+              protocol: TCP
+          {{/*
+            The Host HEADER (not httpGet.host) makes WordPress answer 200
+            instead of issuing a canonical redirect. Per the Kubernetes docs a
+            cross-host redirect counts as success but logs a ProbeWarning, while
+            a same-host HTTP->HTTPS redirect IS followed — so probes break for
+            real once SSL is forced. Setting the header avoids both.
+
+            The startupProbe exists because first boot extracts WordPress core
+            from /usr/src/wordpress, which is slow enough to trip liveness and
+            restart-loop the pod.
+          */}}
+          startupProbe:
+            httpGet:
+              path: /wp-login.php
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: {{ include "store.hostHeader" . }}
+            periodSeconds: 5
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /wp-login.php
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: {{ include "store.hostHeader" . }}
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /wp-login.php
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: {{ include "store.hostHeader" . }}
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 5
+          resources:
+            {{- toYaml .Values.wordpress.resources | nindent 12 }}
+          volumeMounts:
+            # Only wp-content. A PVC over the whole web root would pin core to
+            # whatever version booted first, because the entrypoint copies core
+            # only when index.php and wp-includes/version.php are both absent.
+            - name: wp-content
+              mountPath: /var/www/html/wp-content
+            # subPath is mandatory: without it the mount shadows all of conf.d.
+            - name: php-config
+              mountPath: /usr/local/etc/php/conf.d/uploads.ini
+              subPath: uploads.ini
+            {{- if .Values.mcp.allowAppPasswordsOverHttp }}
+            - name: muplugin
+              mountPath: /var/www/html/wp-content/mu-plugins/000-urumi-app-passwords.php
+              subPath: 000-urumi-app-passwords.php
+            {{- end }}
+      volumes:
+        - name: wp-content
+          persistentVolumeClaim:
+            claimName: {{ include "store.fullname" . }}-wp-content
+        - name: php-config
+          configMap:
+            name: {{ include "store.fullname" . }}-php
+        {{- if .Values.mcp.allowAppPasswordsOverHttp }}
+        - name: muplugin
+          configMap:
+            name: {{ include "store.fullname" . }}-muplugin
+        {{- end }}

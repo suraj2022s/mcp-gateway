@@ -1,0 +1,11 @@
+apiVersion: v2
+name: store
+description: One WooCommerce store (WordPress + MariaDB) and its MCP server, as a single namespaced release
+type: application
+version: 0.1.0
+appVersion: "11.2.1"   # WooCommerce version this chart bootstraps
+# Chart syntax targets Helm 3.12+, so it installs on Helm 3 and Helm 4 alike.
+# Verified against Helm 3.22.0.
+kubeVersion: ">=1.27.0-0"
+maintainers:
+  - name: Suraj Kumar

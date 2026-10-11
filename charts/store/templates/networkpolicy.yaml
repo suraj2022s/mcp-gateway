@@ -1,0 +1,232 @@
+{{- if .Values.networkPolicy.enabled }}
+{{/*
+Default-deny, then the minimum pinholes. This is what turns "the MCP server is
+not reachable from outside the cluster" from a claim into a property.
+
+Enforced on k3s/k3d (embedded kube-router netpol controller) and on kind >= 0.24
+(kube-network-policies). NOT enforced by minikube's default kindnet, which is
+why this project standardises on k3d — policies that are accepted but ignored
+are worse than none.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "store.fullname" . }}-default-deny
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+# Every pod needs DNS, or nothing resolves and failures look unrelated.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "store.fullname" . }}-allow-dns
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# Storefront: only the ingress controller may reach WordPress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "store.fullname" . }}-wordpress-ingress
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "store.wordpress.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}
+      ports:
+        - port: 80
+          protocol: TCP
+    {{- if .Values.mcp.enabled }}
+    # This store's own MCP server. Note it is scoped to this namespace, so one
+    # store's MCP server cannot reach another store's WordPress.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "store.mcp.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 80
+          protocol: TCP
+    {{- end }}
+    # The bootstrap Job, which finishes by proving over real HTTP that the MCP
+    # credential authenticates. Easy to forget: allowing the Job's EGRESS is not
+    # enough, the destination's ingress has to permit it too, and a missing rule
+    # here shows up as a bare connection failure with no log anywhere.
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: bootstrap
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - port: 80
+          protocol: TCP
+---
+# WordPress may talk to its own database and nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "store.fullname" . }}-wordpress-egress
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "store.wordpress.selectorLabels" . | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "store.mariadb.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 3306
+          protocol: TCP
+    # WordPress needs outbound HTTPS to install plugins and themes during
+    # bootstrap. Restricted to 443 so it cannot reach cluster services on
+    # other ports.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+---
+# The database accepts connections only from WordPress and the bootstrap Job.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "store.fullname" . }}-mariadb-ingress
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "store.mariadb.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "store.wordpress.selectorLabels" . | nindent 14 }}
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: bootstrap
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - port: 3306
+          protocol: TCP
+{{- if .Values.mcp.enabled }}
+---
+# THE key policy: the MCP server accepts traffic only from the gateway
+# namespace. Nothing else in the cluster, and nothing outside it, can reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "store.fullname" . }}-mcp-gateway-only
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "store.mcp.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.gatewayNamespace }}
+      ports:
+        - port: {{ .Values.mcp.port }}
+          protocol: TCP
+---
+# The MCP server may reach only its own store's WordPress. It has no route to
+# the database, to other stores, or to the internet.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "store.fullname" . }}-mcp-egress
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "store.mcp.selectorLabels" . | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "store.wordpress.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 80
+          protocol: TCP
+{{- end }}
+---
+# The bootstrap Job needs the database, WordPress (for the REST self-check) and
+# outbound HTTPS to download WooCommerce.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "store.fullname" . }}-bootstrap-egress
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: bootstrap
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "store.mariadb.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 3306
+          protocol: TCP
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "store.wordpress.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 80
+          protocol: TCP
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+{{- end }}

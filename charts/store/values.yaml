@@ -1,0 +1,168 @@
+# Defaults for the `store` chart.
+#
+# One release of this chart == one store, in its own namespace. The multi-store
+# bonus installs it repeatedly; the only values that differ between stores are
+# `store.host`, the release name and the namespace. Nothing here hardcodes a
+# namespace: `helm -n <ns>` decides that.
+
+store:
+  # Public hostname of the storefront. Used for the Ingress rule, for WP_HOME /
+  # WP_SITEURL, and as the Host header on probes and in-cluster REST calls.
+  host: shop.localtest.me
+  # Browser-visible port. 8080 locally because k3d maps 8080->80; empty in prod
+  # where Traefik owns :80/:443 directly. WordPress needs this in WP_HOME or it
+  # issues canonical redirects that break links and probes.
+  externalPort: "8080"
+  scheme: http
+  title: "Urumi Demo Store"
+  currency: INR
+  country: "IN:KA"
+  timezone: Asia/Kolkata   # deliberately not UTC, so "today" exercises a real offset
+  adminUser: admin
+  adminEmail: admin@example.com
+
+image:
+  # One image serves the store AND runs the bootstrap Job. Built from
+  # services/wordpress/Dockerfile: official WordPress + WP-CLI + a pinned
+  # WooCommerce and Storefront baked in.
+  #
+  # The stock `wordpress:cli` image cannot be used for bootstrap: it ships
+  # WP-CLI but no WordPress core, so as a separate Job it sees an empty
+  # /var/www/html and every command fails with "This does not seem to be a
+  # WordPress installation." It also runs as uid 82 against the Apache image's
+  # uid 33, which corrupts ownership on the shared wp-content PVC.
+  wordpress:
+    repository: urumi/wordpress
+    tag: "dev"
+    pullPolicy: IfNotPresent
+  mariadb:
+    repository: mariadb
+    tag: "12.3.3"
+  wooMcp:
+    repository: urumi/woo-mcp
+    tag: "dev"
+    pullPolicy: IfNotPresent
+
+mariadb:
+  database: wordpress
+  user: wordpress
+  persistence:
+    size: 4Gi
+    # Omitted entirely when empty — a rendered `storageClassName: null` can be
+    # rewritten by the default-class admission plugin and then rejected as an
+    # immutable-field change on a later server-side-apply upgrade.
+    storageClass: ""
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: "1",  memory: 768Mi }
+
+wordpress:
+  replicas: 1
+  persistence:
+    # Mounted at /var/www/html/wp-content ONLY. A PVC over the whole web root
+    # pins WordPress core to whatever version booted first, because the image
+    # entrypoint only copies core when index.php and wp-includes/version.php
+    # are both absent.
+    size: 4Gi
+    storageClass: ""
+  php:
+    memoryLimit: 256M
+    uploadMaxFilesize: 64M
+    postMaxSize: 64M
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+
+woocommerce:
+  version: "11.2.1"
+  theme: storefront
+  # Cash on Delivery. Note: COD does not render at checkout unless a shipping
+  # zone method also exists — the bootstrap Job creates a flat-rate method.
+  cod:
+    enabled: true
+  seedProducts:
+    - { name: "Chikankari Kurta", price: "1899" }
+    - { name: "Handloom Cotton Saree", price: "3499" }
+
+# The MCP server for this store. ClusterIP only: no Ingress, no NodePort.
+# Reachable solely from the gateway namespace, enforced by NetworkPolicy.
+mcp:
+  enabled: true
+  port: 3000
+  replicas: 1
+  logLevel: info
+  # WordPress Application Passwords are gated on is_ssl() || environment=local.
+  # In-cluster traffic is plain HTTP, so we enable them with a one-line mu-plugin
+  # applying the wp_is_application_passwords_available filter. Identical in local
+  # and prod, rather than shipping WP_ENVIRONMENT_TYPE=local to production.
+  # See docs/decisions/0002 and PLAN.md §7.2.
+  allowAppPasswordsOverHttp: true
+  wpUser: mcp-bot
+  timeoutMs: 15000
+  resources:
+    requests: { cpu: 50m,  memory: 64Mi }
+    limits:   { cpu: 300m, memory: 192Mi }
+
+bootstrap:
+  enabled: true
+  # PHP memory ceiling for WP-CLI. WooCommerce is a large plugin and a rewrite
+  # flush or option update with it active loads the whole thing.
+  phpMemoryLimit: 512M
+  # The bootstrap Job is the memory SPIKE of this chart, not the steady state.
+  # 256Mi was OOMKilled part-way through configuring WooCommerce, which showed
+  # up as a confusing BackoffLimitExceeded rather than an obvious out-of-memory.
+  resources:
+    requests: { cpu: 100m, memory: 192Mi }
+    limits:   { cpu: "1",  memory: 768Mi }
+
+ingress:
+  enabled: true
+  className: traefik
+  annotations: {}
+  tls:
+    enabled: false
+    clusterIssuer: letsencrypt-prod
+
+networkPolicy:
+  enabled: true
+  # Namespace the gateway runs in. Only pods there may reach the MCP server.
+  gatewayNamespace: urumi
+  # Namespace of the ingress controller allowed to reach WordPress.
+  ingressNamespace: kube-system
+
+# Per-namespace guardrails. Off by default for the single-store core; the
+# multi-store bonus turns them on. NOTE: once a compute ResourceQuota is active,
+# any pod WITHOUT explicit requests and limits is rejected at creation — which
+# includes Helm hook Jobs and any sidecar.
+resourceQuota:
+  enabled: false
+  requestsCpu: "2"
+  requestsMemory: 3Gi
+  limitsCpu: "4"
+  limitsMemory: 5Gi
+limitRange:
+  enabled: false
+
+# Secrets. Generated once by `make bootstrap` into deploy/values-secrets.yaml,
+# which is gitignored. We do NOT use the `lookup | default (randAlphaNum 24)`
+# pattern: lookup returns empty under `helm template` and `--dry-run`, which
+# silently regenerates every password and would log you out of wp-admin
+# mid-demo. See PLAN.md §10.3.
+secrets:
+  mariadbRootPassword: ""
+  mariadbPassword: ""
+  wpAdminPassword: ""
+  # The WordPress Application Password the MCP server authenticates with.
+  # Helm owns this value and the bootstrap Job registers it in WordPress, so
+  # Helm stays the single source of truth and the Job needs no Kubernetes RBAC.
+  mcpAppPassword: ""
+  # All eight WordPress salts. The official image generates random salts per
+  # container when these are absent, so every restart invalidates sessions.
+  wpAuthKey: ""
+  wpSecureAuthKey: ""
+  wpLoggedInKey: ""
+  wpNonceKey: ""
+  wpAuthSalt: ""
+  wpSecureAuthSalt: ""
+  wpLoggedInSalt: ""
+  wpNonceSalt: ""

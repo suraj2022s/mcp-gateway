@@ -1,0 +1,41 @@
+# k3d cluster for local development.
+#
+# We deliberately KEEP the bundled Traefik. That is the whole point of choosing
+# k3d over kind: the same plain Ingress manifests work here and on the k3s VPS,
+# so values-local.yaml and values-prod.yaml differ only in hosts, TLS and sizes.
+#
+# Create (inside WSL):  k3d cluster create --config deploy/k3d-cluster.yaml
+#
+# A Windows browser reaches it at http://shop.localtest.me:8080 because WSL2's
+# default NAT mode forwards localhost from Windows into the distro. Verified
+# 2026-10-11: 200 OK in ~10ms with no hosts-file edit.
+#
+# Shell scripts should not rely on *.localhost (curl does not resolve it); we use
+# *.localtest.me, which is real public DNS pointing at 127.0.0.1, so curl works too.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: urumi
+# Pinned to the SAME k3s version the VPS runs, so "it works locally" means
+# something. k3d 5.9.0 would otherwise default to k3s v1.35.5, which also trips
+# kubectl's +/-1 minor version skew limit against a 1.37 client.
+image: docker.io/rancher/k3s:v1.37.1-k3s1
+servers: 1
+agents: 1
+ports:
+  - port: "8080:80"
+    nodeFilters:
+      - loadbalancer
+  - port: "8443:443"
+    nodeFilters:
+      - loadbalancer
+options:
+  k3s:
+    extraArgs:
+      # metrics-server is not needed and costs ~100Mi inside an 8GB WSL budget.
+      - arg: "--disable=metrics-server"
+        nodeFilters:
+          - server:0
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: true

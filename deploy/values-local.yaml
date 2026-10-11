@@ -1,0 +1,55 @@
+# Local overrides: k3d inside WSL, reached from a Windows browser.
+#
+# Differences from values-prod.yaml are deliberately small — host, port, TLS,
+# sizes. Everything structural lives in the chart.
+
+store:
+  host: shop.localtest.me
+  # k3d maps host 8080 -> Traefik 80, so the browser-visible origin carries the
+  # port. WordPress stores this in WP_HOME; omitting it causes canonical
+  # redirects that break assets and the REST API.
+  externalPort: "8080"
+  scheme: http
+  timezone: Asia/Kolkata
+
+ingress:
+  enabled: true
+  className: traefik
+  tls:
+    enabled: false
+
+networkPolicy:
+  enabled: true
+  gatewayNamespace: urumi
+  ingressNamespace: kube-system
+
+# Sized for an 8 GB WSL budget shared with MariaDB, Postgres and five Node
+# services. Roughly 1 GiB requested per store.
+mariadb:
+  persistence:
+    size: 4Gi
+    storageClass: ""     # k3d default is local-path; omit the key entirely
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: "1",  memory: 768Mi }
+
+wordpress:
+  replicas: 1
+  persistence:
+    size: 4Gi
+    storageClass: ""
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: 500m, memory: 512Mi }
+
+mcp:
+  enabled: true
+  replicas: 1
+  logLevel: debug
+  allowAppPasswordsOverHttp: true
+
+# Off for the single-store core; the multi-store bonus enables them.
+resourceQuota:
+  enabled: false
+limitRange:
+  enabled: false

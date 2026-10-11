@@ -1,0 +1,364 @@
+{{- if .Values.bootstrap.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "store.fullname" . }}-bootstrap
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+data:
+  bootstrap.sh: |
+    #!/bin/bash
+    # Idempotent WooCommerce bootstrap. Safe to re-run on every helm upgrade.
+    # Every step is guarded, so a partially-completed previous run converges.
+    set -euo pipefail
+
+    WP_URL="{{ include "store.siteUrl" . }}"
+    echo "==> bootstrapping ${WP_URL}"
+
+    # The image's entrypoint normally populates /var/www/html from
+    # /usr/src/wordpress, but this Job overrides the command, so we do the same
+    # copy ourselves. Only files that are missing are copied, so wp-content on
+    # the PVC is never clobbered.
+    if [ ! -f /var/www/html/wp-includes/version.php ]; then
+      echo "--> populating WordPress core into /var/www/html"
+      cp -rn /usr/src/wordpress/. /var/www/html/ 2>/dev/null || true
+    fi
+    cd /var/www/html
+
+    # wp-config.php is generated here rather than relied upon from the web pod:
+    # the Job may run before the web pod has ever started.
+    if [ ! -f /var/www/html/wp-config.php ]; then
+      echo "--> writing wp-config.php"
+      wp config create \
+        --dbname="${WORDPRESS_DB_NAME}" \
+        --dbuser="${WORDPRESS_DB_USER}" \
+        --dbpass="${WORDPRESS_DB_PASSWORD}" \
+        --dbhost="${WORDPRESS_DB_HOST}" \
+        --skip-check \
+        --force
+    fi
+
+    # ---------------------------------------------------------------- core
+    if wp core is-installed 2>/dev/null; then
+      echo "--> core already installed"
+    else
+      echo "--> installing core"
+      wp core install \
+        --url="${WP_URL}" \
+        --title="{{ .Values.store.title }}" \
+        --admin_user="{{ .Values.store.adminUser }}" \
+        --admin_password="${WP_ADMIN_PASSWORD}" \
+        --admin_email="{{ .Values.store.adminEmail }}" \
+        --skip-email
+    fi
+
+    # Keep siteurl/home correct even if the host changed between upgrades.
+    wp option update siteurl "${WP_URL}"
+    wp option update home "${WP_URL}"
+
+    # Fresh WordPress defaults to UTC. We set a real zone deliberately so that
+    # "what orders came in today" exercises timezone conversion rather than
+    # hiding the bug.
+    #
+    # Only timezone_string is set: when it is non-empty WordPress ignores
+    # gmt_offset entirely. Trying to blank gmt_offset also fails on re-run
+    # ("Could not update option") because WP-CLI treats setting an already-empty
+    # value as an error, which broke idempotency.
+    wp option update timezone_string "{{ .Values.store.timezone }}"
+
+    # ------------------------------------------------------- pretty permalinks
+    # REQUIRED: under plain permalinks /wp-json/wc/v3/ returns a WordPress 404
+    # page rather than a REST response, so the MCP server cannot talk to the
+    # store at all.
+    wp rewrite structure '/%postname%/' --hard
+    wp rewrite flush --hard
+
+    # ---------------------------------------------------------- woocommerce
+    # Installed from the archives baked into the image, so bootstrap needs no
+    # outbound network and two runs of the same image produce the same store.
+    if wp plugin is-active woocommerce 2>/dev/null; then
+      echo "--> woocommerce already active ($(wp plugin get woocommerce --field=version))"
+    else
+      echo "--> installing woocommerce from the image (pinned {{ .Values.woocommerce.version }})"
+      wp plugin install /usr/src/urumi/woocommerce.zip --activate
+    fi
+
+    if wp theme is-active {{ .Values.woocommerce.theme }} 2>/dev/null; then
+      echo "--> theme already active"
+    else
+      wp theme install /usr/src/urumi/storefront.zip --activate
+    fi
+
+    # ------------------------------------------- THE demo-killer: coming soon
+    # WC_Install::add_coming_soon_option() sets both of these to 'yes' on every
+    # fresh install. Administrators and shop managers BYPASS the splash page, so
+    # the storefront looks fine while you are logged in and is hidden from every
+    # real visitor. Without this the whole definition of done fails silently.
+    wp option update woocommerce_coming_soon no
+    wp option update woocommerce_store_pages_only no
+
+    # ------------------------------------------------------------ store setup
+    wp option update woocommerce_currency "{{ .Values.store.currency }}"
+    wp option update woocommerce_default_country "{{ .Values.store.country }}"
+    wp option update woocommerce_store_address "1 Demo Street"
+    wp option update woocommerce_store_city "Bengaluru"
+    wp option update woocommerce_store_postcode "560001"
+
+    # Skip the onboarding wizard and task list so the admin UI opens clean.
+    wp option patch insert woocommerce_onboarding_profile skipped 1 2>/dev/null || true
+    wp option update woocommerce_task_list_hidden yes 2>/dev/null || true
+    wp option update woocommerce_task_list_complete yes 2>/dev/null || true
+
+    # ------------------------------------------------------ cash on delivery
+    {{- if .Values.woocommerce.cod.enabled }}
+    wp option update woocommerce_cod_settings --format=json '{"enabled":"yes","title":"Cash on delivery","description":"Pay with cash upon delivery.","instructions":"Pay with cash upon delivery.","enable_for_methods":[],"enable_for_virtual":"yes"}'
+
+    # COD does NOT render at checkout unless a shipping method exists in the
+    # relevant zone, even when enabled. Zone 0 is "Locations not covered by
+    # your other zones", which always applies.
+    if [ "$(wp wc shipping_zone_method list 0 --user=1 --format=count 2>/dev/null || echo 0)" = "0" ]; then
+      echo "--> creating flat-rate shipping method in zone 0"
+      wp wc shipping_zone_method create 0 --method_id=flat_rate --user=1 || \
+        echo "WARN: could not create shipping method; COD may not appear at checkout"
+    else
+      echo "--> shipping method already present in zone 0"
+    fi
+    {{- end }}
+
+    # Use the classic checkout shortcode. A confirmed open WooCommerce bug makes
+    # COD disappear from the block checkout when Local Pickup is selected, and
+    # the block checkout also creates checkout-draft orders that pollute order
+    # queries. The classic shortcode avoids both.
+    CHECKOUT_ID="$(wp option get woocommerce_checkout_page_id 2>/dev/null || echo 0)"
+    if [ "${CHECKOUT_ID}" != "0" ] && [ -n "${CHECKOUT_ID}" ]; then
+      wp post update "${CHECKOUT_ID}" --post_content='[woocommerce_checkout]' >/dev/null
+      echo "--> checkout page forced to classic shortcode"
+    fi
+    CART_ID="$(wp option get woocommerce_cart_page_id 2>/dev/null || echo 0)"
+    if [ "${CART_ID}" != "0" ] && [ -n "${CART_ID}" ]; then
+      wp post update "${CART_ID}" --post_content='[woocommerce_cart]' >/dev/null
+    fi
+
+    # Make the Shop page the front page. Without this the storefront URL shows
+    # WordPress's default "Hello world" page and a reviewer following the README
+    # sees no products at all.
+    SHOP_ID="$(wp option get woocommerce_shop_page_id 2>/dev/null || echo 0)"
+    if [ "${SHOP_ID}" != "0" ] && [ -n "${SHOP_ID}" ]; then
+      wp option update show_on_front page
+      wp option update page_on_front "${SHOP_ID}"
+      echo "--> front page set to the Shop page (id ${SHOP_ID})"
+    fi
+
+    # Drop the sample "Hello world!" post so the demo store looks like a store.
+    wp post delete 1 --force 2>/dev/null && echo "--> removed the sample post" || true
+
+    # ---------------------------------------------------------- seed products
+    # `wp wc` commands silently create NOTHING without --user, while still
+    # exiting 0, so every one of them carries it.
+    EXISTING="$(wp wc product list --user=1 --format=count 2>/dev/null || echo 0)"
+    if [ "${EXISTING}" = "0" ]; then
+      {{- range .Values.woocommerce.seedProducts }}
+      echo "--> seeding product: {{ .name }}"
+      wp wc product create \
+        --name="{{ .name }}" \
+        --type=simple \
+        --regular_price="{{ .price }}" \
+        --status=publish \
+        --manage_stock=false \
+        --user=1 >/dev/null
+      {{- end }}
+    else
+      echo "--> ${EXISTING} product(s) already exist, not seeding"
+    fi
+
+    # ------------------------------------------------- MCP service account
+    # A dedicated shop_manager, not the administrator: least privilege for the
+    # only API client that exists.
+    if wp user get "${MCP_WP_USER}" --field=ID >/dev/null 2>&1; then
+      echo "--> user ${MCP_WP_USER} exists"
+    else
+      echo "--> creating ${MCP_WP_USER}"
+      wp user create "${MCP_WP_USER}" "mcp-bot@example.invalid" \
+        --role=shop_manager \
+        --display_name="Urumi MCP Bot" \
+        --porcelain >/dev/null
+    fi
+
+    echo "--> registering application password"
+    wp eval-file /scripts/register-app-password.php
+
+    # The web pod may still be rolling when this hook runs: Helm applies the
+    # manifests and fires post-upgrade hooks without waiting for the Deployment,
+    # and `strategy: Recreate` means there is a window with no endpoints at all,
+    # which fails instantly with "could not connect" rather than timing out.
+    # So wait for the storefront to answer before asserting anything about auth.
+    echo "--> waiting for WordPress to serve HTTP"
+    WP_SVC="${WP_INTERNAL_URL}"
+    ok=no
+    for i in $(seq 1 60); do
+      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+        -H "Host: ${WP_CANONICAL_HOST}" "${WP_SVC}/wp-json/" 2>/dev/null || echo 000)"
+      if [ "${code}" = "200" ] || [ "${code}" = "401" ]; then
+        echo "    WordPress answered HTTP ${code} after ${i} attempt(s)"
+        ok=yes
+        break
+      fi
+      sleep 3
+    done
+    if [ "${ok}" != "yes" ]; then
+      echo "ERROR: WordPress did not serve /wp-json/ within ~3 minutes (last code ${code})" >&2
+      exit 1
+    fi
+
+    echo "--> verifying REST authentication actually works"
+    wp eval-file /scripts/verify-rest.php
+
+    echo "==> bootstrap complete"
+
+  register-app-password.php: |
+    <?php
+    /**
+     * Register a Helm-generated Application Password for the MCP user.
+     *
+     * Why not `wp user application-password create --porcelain`? Because
+     * WordPress would generate the secret, and we would then need Kubernetes
+     * RBAC for this Job to write it back into a Secret. Instead Helm stays the
+     * single source of truth for every credential, and this script registers
+     * the value WordPress should accept.
+     *
+     * We mirror what core's create_new_application_password() stores, using the
+     * public user-meta key, and we store only wp_hash_password() of the secret.
+     * Idempotent: a re-run replaces the entry with the same name.
+     */
+    $login = getenv( 'MCP_WP_USER' );
+    $pw    = getenv( 'MCP_APP_PASSWORD' );
+    $name  = 'urumi-woo-mcp';
+
+    if ( ! $login || ! $pw ) {
+        WP_CLI::error( 'MCP_WP_USER and MCP_APP_PASSWORD must both be set' );
+    }
+
+    $user = get_user_by( 'login', $login );
+    if ( ! $user ) {
+        WP_CLI::error( "WordPress user '{$login}' not found" );
+    }
+
+    $key = defined( 'WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS' )
+        ? WP_Application_Passwords::USERMETA_KEY_APPLICATION_PASSWORDS
+        : '_application_passwords';
+
+    $passwords = get_user_meta( $user->ID, $key, true );
+    if ( ! is_array( $passwords ) ) {
+        $passwords = array();
+    }
+
+    // Drop any previous entry with our name so re-runs converge instead of
+    // accumulating duplicates.
+    $kept = array();
+    foreach ( $passwords as $item ) {
+        if ( ! isset( $item['name'] ) || $item['name'] !== $name ) {
+            $kept[] = $item;
+        }
+    }
+
+    /*
+     * Hash with core's own helper so the format always matches what core will
+     * verify with. Since WordPress 6.8 application passwords use wp_fast_hash()
+     * (a `$generic$` prefixed hash) rather than the bcrypt that
+     * wp_hash_password() produces. Core's check_password() does still fall back
+     * to wp_check_password() for pre-6.8 bcrypt hashes, so either verifies —
+     * but writing the current format keeps us off the legacy path.
+     */
+    if ( method_exists( 'WP_Application_Passwords', 'hash_password' ) ) {
+        $hashed = WP_Application_Passwords::hash_password( $pw );
+    } elseif ( function_exists( 'wp_fast_hash' ) ) {
+        $hashed = wp_fast_hash( $pw );
+    } else {
+        $hashed = wp_hash_password( $pw );
+    }
+
+    $kept[] = array(
+        'uuid'      => wp_generate_uuid4(),
+        'app_id'    => '',
+        'name'      => $name,
+        'password'  => $hashed,
+        'created'   => time(),
+        'last_used' => null,
+        'last_ip'   => null,
+    );
+
+    update_user_meta( $user->ID, $key, $kept );
+
+    /*
+     * THE non-obvious part. wp_authenticate_application_password() opens with:
+     *
+     *     if ( ! WP_Application_Passwords::is_in_use() ) { return $input_user; }
+     *
+     * which reads the `using_application_passwords` NETWORK option. Core sets
+     * that flag inside create_new_application_password(); because we write the
+     * user meta ourselves, nothing had set it. The symptom is brutal to debug:
+     * the credential reaches PHP, PHP_AUTH_USER is populated, the hash verifies
+     * when tested directly, and yet every REST call returns 401
+     * "woocommerce_rest_cannot_view" because core never even checks the
+     * password. Setting the flag is what core itself does.
+     */
+    $network_id = get_main_network_id();
+    if ( ! WP_Application_Passwords::is_in_use() ) {
+        update_network_option( $network_id, WP_Application_Passwords::OPTION_KEY_IN_USE, true );
+        WP_CLI::log( '    set using_application_passwords (core gates auth on it)' );
+    }
+
+    WP_CLI::success( "application password '{$name}' registered for {$login}" );
+
+  verify-rest.php: |
+    <?php
+    /**
+     * Prove the credential works before the Job exits, so a broken auth path
+     * fails the install loudly here instead of surfacing later as a confusing
+     * 401 from the MCP server.
+     *
+     * Worth knowing: WooCommerce's authentication_fallback filter makes a wrong
+     * Application Password return a 401 whose message talks about CONSUMER KEYS,
+     * which points you at entirely the wrong problem. Hence this check.
+     */
+    $login = getenv( 'MCP_WP_USER' );
+    $pw    = getenv( 'MCP_APP_PASSWORD' );
+    $base  = getenv( 'WP_INTERNAL_URL' );   // http://<service>
+    $host  = getenv( 'WP_CANONICAL_HOST' ); // host[:port] WordPress considers canonical
+
+    $url = rtrim( $base, '/' ) . '/wp-json/wc/v3/products?per_page=1';
+
+    $res = wp_remote_get(
+        $url,
+        array(
+            'timeout'     => 20,
+            'redirection' => 0,   // a silent 301 would drop the auth header
+            'headers'     => array(
+                'Host'          => $host,
+                'Authorization' => 'Basic ' . base64_encode( $login . ':' . $pw ),
+                'Accept'        => 'application/json',
+            ),
+        )
+    );
+
+    if ( is_wp_error( $res ) ) {
+        WP_CLI::error( 'REST check failed: ' . $res->get_error_message() );
+    }
+
+    $code = wp_remote_retrieve_response_code( $res );
+    if ( 200 !== (int) $code ) {
+        WP_CLI::error(
+            "REST check got HTTP {$code} from {$url}\n" .
+            "body: " . substr( wp_remote_retrieve_body( $res ), 0, 600 ) . "\n" .
+            "If this mentions consumer keys, it is still an Application Password problem:\n" .
+            " - is the mu-plugin enabling wp_is_application_passwords_available present?\n" .
+            " - are permalinks pretty (wp rewrite structure)?"
+        );
+    }
+
+    WP_CLI::success( "REST authentication verified (HTTP 200 from {$url})" );
+{{- end }}

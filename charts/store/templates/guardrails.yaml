@@ -1,0 +1,48 @@
+{{/*
+Per-namespace guardrails for the multi-store bonus: a ceiling on what one store
+can consume, and a default for pods that forget to ask.
+
+IMPORTANT: once a compute ResourceQuota is active in a namespace, any pod
+WITHOUT explicit requests and limits is rejected at creation — including Helm
+hook Jobs and any sidecar. Every workload in this chart sets both, which is why
+turning these on does not break the install. If you add a workload, set its
+resources or it will fail to schedule here while working fine elsewhere.
+*/}}
+{{- if .Values.resourceQuota.enabled }}
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: {{ include "store.fullname" . }}-quota
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  hard:
+    requests.cpu: {{ .Values.resourceQuota.requestsCpu | quote }}
+    requests.memory: {{ .Values.resourceQuota.requestsMemory | quote }}
+    limits.cpu: {{ .Values.resourceQuota.limitsCpu | quote }}
+    limits.memory: {{ .Values.resourceQuota.limitsMemory | quote }}
+    persistentvolumeclaims: "4"
+    count/deployments.apps: "5"
+    services: "5"
+{{- end }}
+{{- if .Values.limitRange.enabled }}
+---
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: {{ include "store.fullname" . }}-limits
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: 300m
+        memory: 256Mi
+      defaultRequest:
+        cpu: 50m
+        memory: 64Mi
+      max:
+        cpu: "1"
+        memory: 1Gi
+{{- end }}

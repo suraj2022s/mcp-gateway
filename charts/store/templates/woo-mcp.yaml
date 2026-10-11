@@ -1,0 +1,130 @@
+{{/*
+This store's MCP credential.
+
+Deliberately NOT gated behind `mcp.enabled`: the bootstrap Job registers this
+Application Password in WordPress on every run, so the Secret must exist even
+when the MCP Deployment is switched off (for example while bringing the store
+layer up first). Gating it caused the Job to fail with
+CreateContainerConfigError.
+*/}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "store.mcpSecretName" . }}
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+stringData:
+  app-password: {{ required "secrets.mcpAppPassword is required — run `make bootstrap`" .Values.secrets.mcpAppPassword | quote }}
+{{- if .Values.mcp.enabled }}
+{{/*
+This store's WooCommerce MCP server.
+
+ClusterIP only. There is deliberately no Ingress and no NodePort for it, so the
+only way in is from inside the cluster — and NetworkPolicy narrows that to pods
+in the gateway namespace. Both halves are asserted by scripts/verify-e2e.sh.
+*/}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "store.mcp.service" . }}
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.mcp.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "store.mcp.selectorLabels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "store.fullname" . }}-woo-mcp
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.mcp.replicas }}
+  selector:
+    matchLabels:
+      {{- include "store.mcp.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "store.labels" . | nindent 8 }}
+        {{- include "store.mcp.selectorLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+        - name: woo-mcp
+          image: "{{ .Values.image.wooMcp.repository }}:{{ .Values.image.wooMcp.tag }}"
+          imagePullPolicy: {{ .Values.image.wooMcp.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: PORT
+              value: {{ .Values.mcp.port | quote }}
+            - name: LOG_LEVEL
+              value: {{ .Values.mcp.logLevel | quote }}
+            # In-cluster Service URL we actually dial.
+            - name: WP_BASE_URL
+              value: "http://{{ include "store.wordpress.service" . }}"
+            # Host header WordPress considers canonical. Sent on every request so
+            # WordPress answers instead of issuing a redirect that would drop the
+            # Authorization header.
+            - name: WP_CANONICAL_HOST
+              value: {{ include "store.hostHeader" . }}
+            - name: WP_USER
+              value: {{ .Values.mcp.wpUser | quote }}
+            - name: WP_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "store.mcpSecretName" . }}
+                  key: app-password
+            - name: WP_TIMEOUT_MS
+              value: {{ .Values.mcp.timeoutMs | quote }}
+            - name: STORE_LABEL
+              value: {{ .Release.Name | quote }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.mcp.port }}
+              protocol: TCP
+          # /healthz is process-only and never calls WordPress, so a slow store
+          # cannot restart-loop this pod. /readyz does check the store, because
+          # an MCP server that cannot reach its store has nothing to offer.
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 5
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 3
+            failureThreshold: 20
+          resources:
+            {{- toYaml .Values.mcp.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        # readOnlyRootFilesystem needs a writable /tmp for Node.
+        - name: tmp
+          emptyDir: {}
+{{- end }}

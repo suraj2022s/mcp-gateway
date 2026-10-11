@@ -1,0 +1,36 @@
+{{ .Release.Name }} installed into namespace {{ .Release.Namespace }}.
+
+Storefront:   {{ include "store.siteUrl" . }}
+WP admin:     {{ include "store.siteUrl" . }}/wp-admin  (user: {{ .Values.store.adminUser }})
+Store TZ:     {{ .Values.store.timezone }}
+WooCommerce:  {{ .Values.woocommerce.version }}
+
+The bootstrap Job runs as a post-install hook and is idempotent. Watch it with:
+
+  kubectl -n {{ .Release.Namespace }} logs -f job/{{ include "store.fullname" . }}-bootstrap
+
+It finishes by proving the MCP credential works against the real REST API, so if
+it succeeds, the MCP server can authenticate.
+
+{{ if .Values.mcp.enabled }}
+MCP server (internal only — no Ingress, no NodePort):
+
+  http://{{ include "store.mcp.service" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.mcp.port }}/mcp
+
+Register it in the gateway dashboard with that URL. Confirm it is unreachable
+from anywhere else:
+
+  kubectl run probe --rm -it --restart=Never --image=curlimages/curl:8.11.1 -n default -- \
+    curl -m 5 http://{{ include "store.mcp.service" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.mcp.port }}/healthz
+  # expected: timeout, because NetworkPolicy allows only the {{ .Values.networkPolicy.gatewayNamespace }} namespace
+{{ end }}
+{{- if not .Values.networkPolicy.enabled }}
+
+WARNING: networkPolicy.enabled is false, so the MCP server is reachable from any
+pod in the cluster. Enable it before claiming isolation.
+{{- end }}
+{{- if .Values.ingress.tls.enabled }}
+
+TLS is on via cert-manager ({{ .Values.ingress.tls.clusterIssuer }}). Check issuance:
+  kubectl -n {{ .Release.Namespace }} describe certificate {{ include "store.fullname" . }}-tls
+{{- end }}

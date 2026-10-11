@@ -1,0 +1,106 @@
+{{- if .Values.bootstrap.enabled }}
+{{/*
+Bootstrap runs as a Helm hook on install AND upgrade.
+
+hook-delete-policy: before-hook-creation is what makes it re-runnable. Job specs
+are effectively immutable, so without it a second `helm upgrade` fails with
+"field is immutable" instead of running the Job again.
+
+The initContainer waits for the database so the Job does not depend on
+`helm --wait` ordering.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "store.fullname" . }}-bootstrap
+  labels:
+    {{- include "store.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "5"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 3
+  # Guardrail so a wedged bootstrap fails rather than hanging forever. The
+  # multi-store bonus surfaces this as the per-store provisioning timeout.
+  activeDeadlineSeconds: 900
+  template:
+    metadata:
+      labels:
+        {{- include "store.labels" . | nindent 8 }}
+        app.kubernetes.io/component: bootstrap
+    spec:
+      restartPolicy: Never
+      securityContext:
+        # The CLI image is Alpine and runs as UID 82; the Apache image is Debian
+        # and runs as UID 33. Writing to the shared wp-content PVC as 82 fails
+        # on every file, so we pin 33 everywhere.
+        runAsUser: 33
+        runAsGroup: 33
+        fsGroup: 33
+      initContainers:
+        {{- include "store.waitForDb" . | nindent 8 }}
+      containers:
+        - name: wp-cli
+          # Same image as the store, so WordPress core is present and the uid
+          # matches the one that owns the wp-content PVC.
+          image: "{{ .Values.image.wordpress.repository }}:{{ .Values.image.wordpress.tag }}"
+          imagePullPolicy: {{ .Values.image.wordpress.pullPolicy }}
+          command: ["bash", "/scripts/bootstrap.sh"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            # WP-CLI needs a writable HOME for ~/.wp-cli; UID 33 has none.
+            - name: HOME
+              value: /tmp
+            # PHP's own memory ceiling. Without this, WP-CLI uses the image
+            # default and WooCommerce operations are killed mid-run.
+            - name: WP_CLI_PHP_ARGS
+              value: "-d memory_limit={{ .Values.bootstrap.phpMemoryLimit }}"
+            - name: WORDPRESS_DB_HOST
+              value: {{ include "store.mariadb.service" . }}
+            - name: WORDPRESS_DB_NAME
+              value: {{ .Values.mariadb.database | quote }}
+            - name: WORDPRESS_DB_USER
+              value: {{ .Values.mariadb.user | quote }}
+            - name: WORDPRESS_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "store.secretName" . }}
+                  key: mariadb-password
+            - name: WP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "store.secretName" . }}
+                  key: wp-admin-password
+            - name: MCP_WP_USER
+              value: {{ .Values.mcp.wpUser | quote }}
+            - name: MCP_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "store.mcpSecretName" . }}
+                  key: app-password
+            # Used by verify-rest.php to prove auth works before we finish.
+            - name: WP_INTERNAL_URL
+              value: "http://{{ include "store.wordpress.service" . }}"
+            - name: WP_CANONICAL_HOST
+              value: {{ include "store.hostHeader" . }}
+          resources:
+            {{- toYaml .Values.bootstrap.resources | nindent 12 }}
+          volumeMounts:
+            - name: wp-content
+              mountPath: /var/www/html/wp-content
+            - name: scripts
+              mountPath: /scripts
+      volumes:
+        - name: wp-content
+          persistentVolumeClaim:
+            claimName: {{ include "store.fullname" . }}-wp-content
+        - name: scripts
+          configMap:
+            name: {{ include "store.fullname" . }}-bootstrap
+            defaultMode: 0755
+{{- end }}
