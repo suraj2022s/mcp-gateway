@@ -1,0 +1,548 @@
+/**
+ * The dashboard's REST API.
+ *
+ * Separate from the MCP endpoint on purpose: the MCP endpoint speaks JSON-RPC
+ * to agents, this speaks ordinary REST to a React app. Mixing them would make
+ * both harder to reason about.
+ *
+ * A rule applied throughout: an upstream credential is WRITE-ONLY. No response
+ * from this API ever contains one, not even to an admin, because the brief
+ * requires that credentials never reach the browser. Reads return only whether
+ * a credential is set plus a four-character tail so a human can tell two apart.
+ */
+
+import { Router, type Request, type Response } from 'express';
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import type { Config, Role } from '../config.js';
+import type { Db } from '../db/index.js';
+import { log } from '../log.js';
+import { generateApiKey } from '../auth/keys.js';
+import { hashPassword, verifyPassword, generateSessionToken, hashSessionToken } from '../auth/password.js';
+import { encryptSecret, describeSecret } from '../crypto/secretbox.js';
+import { validateSlug } from '../mcp/naming.js';
+import { assertSafeUpstreamUrl, SsrfBlocked } from '../mcp/ssrf.js';
+import type { UpstreamManager } from '../mcp/upstream.js';
+import { describeUpstreamError } from '../mcp/upstream.js';
+import { PolicyEngine } from '../auth/policy.js';
+import { requireAnyAuth, requireAdmin, SESSION_COOKIE } from './auth.js';
+
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+function fail(res: Response, status: number, message: string, detail?: unknown): void {
+  res.status(status).json({ error: message, ...(detail === undefined ? {} : { detail }) });
+}
+
+/**
+ * Read a route parameter as a single string.
+ *
+ * Express 5 types params as `string | string[]`, because a pattern can bind
+ * repeats. Ours never do, but taking the first element is both type-correct and
+ * the safe reading: a caller who sends a repeated segment gets one value rather
+ * than a stringified array used as a database key.
+ */
+function param(req: Request, name: string): string {
+  const raw = (req.params as Record<string, string | string[] | undefined>)[name];
+  if (Array.isArray(raw)) return raw[0] ?? '';
+  return raw ?? '';
+}
+
+/** Turn a zod failure into something a UI can show next to a field. */
+function parseBody<T extends z.ZodTypeAny>(
+  schema: T,
+  req: Request,
+  res: Response,
+): z.infer<T> | undefined {
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    fail(
+      res,
+      400,
+      'invalid request body',
+      parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })),
+    );
+    return undefined;
+  }
+  return parsed.data;
+}
+
+export interface ApiDeps {
+  cfg: Config;
+  db: Db;
+  upstreams: UpstreamManager;
+  policy: PolicyEngine;
+  notifyToolsChanged: () => void;
+  reloadPolicy: () => Promise<void>;
+}
+
+export function createApiRouter(deps: ApiDeps): Router {
+  const { cfg, db, upstreams, policy } = deps;
+  const router = Router();
+  const auth = requireAnyAuth(db, cfg);
+
+  // --------------------------------------------------------------- session
+
+  router.post('/auth/login', async (req, res) => {
+    const body = parseBody(
+      z.object({ email: z.string().email(), password: z.string().min(1) }),
+      req,
+      res,
+    );
+    if (!body) return;
+
+    const user = await db.findUserByEmail(body.email);
+    // Verify a dummy hash when the user does not exist, so a missing account
+    // and a wrong password take the same time and cannot be distinguished.
+    const stored =
+      user?.password_hash ??
+      'scrypt$131072$8$1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
+    const ok = await verifyPassword(body.password, stored);
+
+    if (!user || !ok) {
+      log.info('failed login', { email: body.email });
+      fail(res, 401, 'invalid email or password');
+      return;
+    }
+
+    const { token, hash } = generateSessionToken();
+    await db.createSession(user.id, hash, new Date(Date.now() + SESSION_TTL_MS));
+
+    res.cookie?.(SESSION_COOKIE, token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      maxAge: SESSION_TTL_MS,
+      // Not `secure` locally, because the demo runs over plain HTTP on
+      // localtest.me. values-prod.yaml turns this on with TLS.
+      secure: process.env.COOKIE_SECURE === 'true',
+    });
+    // Fallback when the cookie helper is unavailable.
+    if (!res.cookie) {
+      res.setHeader(
+        'Set-Cookie',
+        `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}`,
+      );
+    }
+    res.json({ user: { id: user.id, email: user.email, role: user.role } });
+  });
+
+  router.post('/auth/logout', auth, async (req, res) => {
+    const cookie = req.headers.cookie ?? '';
+    const m = new RegExp(`${SESSION_COOKIE}=([^;]+)`).exec(cookie);
+    if (m) await db.deleteSession(hashSessionToken(decodeURIComponent(m[1])));
+    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; HttpOnly; Path=/; Max-Age=0`);
+    res.json({ ok: true });
+  });
+
+  router.get('/auth/me', auth, (req, res) => {
+    res.json({ user: req.principal });
+  });
+
+  // --------------------------------------------------------------- servers
+
+  router.get('/servers', auth, async (_req, res) => {
+    const servers = await db.listUpstreams();
+    const catalog = await db.listCatalog();
+
+    res.json({
+      servers: servers.map((s) => {
+        const tools = catalog.filter((c) => c.server_id === s.id);
+        return {
+          id: s.id,
+          slug: s.slug,
+          name: s.name,
+          url: s.url,
+          enabled: s.enabled,
+          // Presented exactly as the brief asks: Connected / Unreachable / Disabled.
+          status: s.enabled ? s.status : 'disabled',
+          statusReason: s.status_reason,
+          protocolEra: s.protocol_era,
+          lastProbeAt: s.last_probe_at,
+          callTimeoutMs: s.call_timeout_ms,
+          // Write-only field: never the credential itself.
+          credential: {
+            header: s.credential_header,
+            ...describeSecret(s.credential_ciphertext, cfg.credentialKey),
+          },
+          toolCount: tools.length,
+          tools: tools.map((t) => ({
+            exposedName: t.exposed_name,
+            originalName: t.original_name,
+            description: t.description,
+            changedPending: t.changed_pending,
+            annotations: t.annotations,
+          })),
+        };
+      }),
+    });
+  });
+
+  const upstreamInput = z.object({
+    slug: z.string().min(2).max(20),
+    name: z.string().min(1).max(100),
+    url: z.string().url(),
+    enabled: z.boolean().default(true),
+    credentialHeader: z.string().max(100).optional(),
+    credential: z.string().max(4000).optional(),
+    callTimeoutMs: z.number().int().min(1000).max(120000).default(30000),
+  });
+
+  router.post('/servers', auth, requireAdmin, async (req, res) => {
+    const body = parseBody(upstreamInput, req, res);
+    if (!body) return;
+
+    const slugCheck = validateSlug(body.slug);
+    if (!slugCheck.ok) {
+      fail(res, 400, slugCheck.reason);
+      return;
+    }
+    if (await db.findUpstreamBySlug(body.slug)) {
+      fail(res, 409, `the slug "${body.slug}" is already in use; slugs must be unique because they namespace tool names`);
+      return;
+    }
+
+    // Validate the URL BEFORE storing it, so an obviously unsafe target is
+    // rejected at the form rather than discovered by the health loop.
+    try {
+      await assertSafeUpstreamUrl(body.url, {
+        allowSuffixes: cfg.upstreamAllowSuffixes,
+        allowPublicHttps: cfg.upstreamAllowPublicHttps,
+      });
+    } catch (err) {
+      if (err instanceof SsrfBlocked) {
+        fail(res, 400, `that URL is not allowed: ${err.message}`);
+        return;
+      }
+      throw err;
+    }
+
+    const created = await db.createUpstream({
+      slug: body.slug,
+      name: body.name,
+      url: body.url,
+      enabled: body.enabled,
+      credentialHeader: body.credentialHeader ?? null,
+      credentialCiphertext: body.credential
+        ? encryptSecret(body.credential, cfg.credentialKey)
+        : null,
+      callTimeoutMs: body.callTimeoutMs,
+    });
+
+    log.info('upstream registered', { slug: created.slug, by: req.principal?.userEmail });
+
+    // Probe and discover immediately so the dashboard shows a real status
+    // instead of "unknown" until the next loop tick.
+    void (async () => {
+      await upstreams.probe(created).catch(() => undefined);
+      const fresh = await db.findUpstream(created.id);
+      if (fresh?.enabled) {
+        await upstreams.refreshCatalog(fresh).catch((err) =>
+          log.warn('initial catalog refresh failed', {
+            slug: fresh.slug,
+            reason: describeUpstreamError(err).reason,
+          }),
+        );
+      }
+      deps.notifyToolsChanged();
+    })();
+
+    res.status(201).json({ id: created.id, slug: created.slug });
+  });
+
+  router.patch('/servers/:id', auth, requireAdmin, async (req, res) => {
+    const existing = await db.findUpstream(param(req, 'id'));
+    if (!existing) {
+      fail(res, 404, 'no such server');
+      return;
+    }
+
+    const body = parseBody(
+      upstreamInput.partial().omit({ slug: true }),
+      req,
+      res,
+    );
+    if (!body) return;
+
+    if (body.url) {
+      try {
+        await assertSafeUpstreamUrl(body.url, {
+          allowSuffixes: cfg.upstreamAllowSuffixes,
+          allowPublicHttps: cfg.upstreamAllowPublicHttps,
+        });
+      } catch (err) {
+        if (err instanceof SsrfBlocked) {
+          fail(res, 400, `that URL is not allowed: ${err.message}`);
+          return;
+        }
+        throw err;
+      }
+    }
+
+    const patch: Parameters<Db['updateUpstream']>[1] = {};
+    if (body.name !== undefined) patch.name = body.name;
+    if (body.url !== undefined) patch.url = body.url;
+    if (body.enabled !== undefined) patch.enabled = body.enabled;
+    if (body.callTimeoutMs !== undefined) patch.callTimeoutMs = body.callTimeoutMs;
+    if (body.credentialHeader !== undefined) patch.credentialHeader = body.credentialHeader;
+    // An empty string clears the credential; absent leaves it untouched.
+    if (body.credential !== undefined) {
+      patch.credentialCiphertext =
+        body.credential === '' ? null : encryptSecret(body.credential, cfg.credentialKey);
+    }
+
+    const updated = await db.updateUpstream(existing.id, patch);
+    // The connection may now carry a stale URL or credential.
+    await upstreams.dropConnection(existing.id);
+
+    log.info('upstream updated', {
+      slug: existing.slug,
+      by: req.principal?.userEmail,
+      fields: Object.keys(patch),
+    });
+
+    // Enabling or disabling changes the visible tool set for every client.
+    deps.notifyToolsChanged();
+
+    if (updated?.enabled) {
+      void upstreams
+        .probe(updated)
+        .then(() => db.findUpstream(updated.id))
+        .then((fresh) => (fresh?.enabled ? upstreams.refreshCatalog(fresh) : undefined))
+        .then(() => deps.notifyToolsChanged())
+        .catch(() => undefined);
+    }
+
+    res.json({ ok: true });
+  });
+
+  router.delete('/servers/:id', auth, requireAdmin, async (req, res) => {
+    const existing = await db.findUpstream(param(req, 'id'));
+    if (!existing) {
+      fail(res, 404, 'no such server');
+      return;
+    }
+    await upstreams.dropConnection(existing.id);
+    // The catalog rows go with it, by ON DELETE CASCADE.
+    await db.deleteUpstream(existing.id);
+    log.info('upstream removed', { slug: existing.slug, by: req.principal?.userEmail });
+    deps.notifyToolsChanged();
+    res.json({ ok: true });
+  });
+
+  /** Re-approve a tool whose definition changed upstream after approval. */
+  router.post('/servers/:id/tools/:tool/approve', auth, requireAdmin, async (req, res) => {
+    const ok = await db.approveTool(param(req, 'id'), param(req, 'tool'));
+    if (!ok) {
+      fail(res, 404, 'no such tool on that server');
+      return;
+    }
+    log.info('tool definition re-approved', {
+      serverId: param(req, 'id'),
+      tool: param(req, 'tool'),
+      by: req.principal?.userEmail,
+    });
+    deps.notifyToolsChanged();
+    res.json({ ok: true });
+  });
+
+  // --------------------------------------------------------------- members
+
+  router.get('/members', auth, requireAdmin, async (_req, res) => {
+    const users = await db.listUsers();
+    res.json({
+      members: users.map((u) => ({
+        id: u.id,
+        email: u.email,
+        role: u.role,
+        createdAt: u.created_at,
+      })),
+    });
+  });
+
+  router.post('/members', auth, requireAdmin, async (req, res) => {
+    const body = parseBody(
+      z.object({
+        email: z.string().email(),
+        password: z.string().min(12, 'use at least 12 characters'),
+        role: z.enum(['admin', 'member']).default('member'),
+      }),
+      req,
+      res,
+    );
+    if (!body) return;
+
+    if (await db.findUserByEmail(body.email)) {
+      fail(res, 409, 'a member with that email already exists');
+      return;
+    }
+    const user = await db.createUser(body.email, await hashPassword(body.password), body.role as Role);
+    log.info('member invited', { email: user.email, role: user.role, by: req.principal?.userEmail });
+    res.status(201).json({ id: user.id, email: user.email, role: user.role });
+  });
+
+  router.delete('/members/:id', auth, requireAdmin, async (req, res) => {
+    if (param(req, 'id') === req.principal?.userId) {
+      fail(res, 400, 'you cannot remove your own account');
+      return;
+    }
+    await db.deleteUser(param(req, 'id'));
+    log.info('member removed', { id: param(req, 'id'), by: req.principal?.userEmail });
+    res.json({ ok: true });
+  });
+
+  // ------------------------------------------------------------------ keys
+
+  router.get('/keys', auth, async (req, res) => {
+    // A member sees only their own keys; an admin sees everyone's, because
+    // revoking a departing colleague's key is an admin task.
+    const scope = req.principal?.role === 'admin' ? undefined : req.principal?.userId;
+    const keys = await db.listApiKeys(scope);
+    res.json({
+      keys: keys.map((k) => ({
+        id: k.id,
+        name: k.name,
+        email: k.email,
+        prefix: k.prefix,
+        createdAt: k.created_at,
+        lastUsedAt: k.last_used_at,
+        revokedAt: k.revoked_at,
+      })),
+    });
+  });
+
+  router.post('/keys', auth, async (req, res) => {
+    const body = parseBody(
+      z.object({
+        name: z.string().min(1).max(60).default('default'),
+        userId: z.string().uuid().optional(),
+      }),
+      req,
+      res,
+    );
+    if (!body) return;
+
+    // Only an admin may mint a key for somebody else.
+    let targetUserId = req.principal!.userId;
+    if (body.userId && body.userId !== targetUserId) {
+      if (req.principal?.role !== 'admin') {
+        fail(res, 403, 'only an admin can create a key for another member');
+        return;
+      }
+      if (!(await db.findUserById(body.userId))) {
+        fail(res, 404, 'no such member');
+        return;
+      }
+      targetUserId = body.userId;
+    }
+
+    const generated = generateApiKey(cfg.apiKeyPepper);
+    const row = await db.createApiKey(targetUserId, body.name, generated.prefix, generated.hash);
+    log.info('api key issued', { keyId: row.id, userId: targetUserId, by: req.principal?.userEmail });
+
+    // The only time the plaintext is ever returned. Nothing stores it.
+    res.status(201).json({
+      id: row.id,
+      name: row.name,
+      key: generated.plaintext,
+      warning: 'This is the only time this key is shown. Store it now.',
+    });
+  });
+
+  router.post('/keys/:id/revoke', auth, async (req, res) => {
+    const keys = await db.listApiKeys(
+      req.principal?.role === 'admin' ? undefined : req.principal?.userId,
+    );
+    const target = keys.find((k) => k.id === param(req, 'id'));
+    if (!target) {
+      fail(res, 404, 'no such key');
+      return;
+    }
+    const ok = await db.revokeApiKey(target.id);
+    log.info('api key revoked', { keyId: target.id, by: req.principal?.userEmail, alreadyRevoked: !ok });
+    // Revocation takes effect on the very next request: authentication reads
+    // revoked_at from the database every time, with no cached decision.
+    res.json({ ok: true, alreadyRevoked: !ok });
+  });
+
+  // ---------------------------------------------------------------- audit
+
+  router.get('/audit', auth, async (req, res) => {
+    const limit = Math.min(Number(req.query.limit ?? 100) || 100, 500);
+    const offset = Number(req.query.offset ?? 0) || 0;
+    // Members see their own activity only. The full log is an admin view.
+    const scope = req.principal?.role === 'admin' ? undefined : req.principal?.userId;
+    const entries = await db.listAudit({ userId: scope, limit, offset });
+    res.json({ entries, scope: scope ? 'self' : 'all' });
+  });
+
+  // -------------------------------------------------------------- policies
+
+  router.get('/policies', auth, requireAdmin, async (_req, res) => {
+    res.json({ policies: await db.listPolicies() });
+  });
+
+  router.post('/policies', auth, requireAdmin, async (req, res) => {
+    const body = parseBody(
+      z
+        .object({
+          role: z.enum(['admin', 'member']),
+          serverId: z.string().uuid().nullable().default(null),
+          exposedName: z.string().max(80).nullable().default(null),
+          effect: z.enum(['allow', 'deny']),
+        })
+        .refine((v) => v.serverId !== null || v.exposedName !== null, {
+          message: 'a rule must target either a server or a specific tool',
+        }),
+      req,
+      res,
+    );
+    if (!body) return;
+
+    const row = await db.createPolicy(
+      body.role as Role,
+      body.serverId,
+      body.exposedName,
+      body.effect,
+    );
+    await deps.reloadPolicy();
+    // A permission change alters what each client can see.
+    deps.notifyToolsChanged();
+    log.info('policy created', { ...row, by: req.principal?.userEmail });
+    res.status(201).json(row);
+  });
+
+  router.delete('/policies/:id', auth, requireAdmin, async (req, res) => {
+    await db.deletePolicy(param(req, 'id'));
+    await deps.reloadPolicy();
+    deps.notifyToolsChanged();
+    res.json({ ok: true });
+  });
+
+  // ----------------------------------------------------------------- tools
+
+  /** The caller's own visible tool set, which the dashboard shows and the agent uses. */
+  router.get('/tools', auth, async (req, res) => {
+    const rows = await db.listCatalog();
+    const usable = rows.filter((r) => r.enabled && r.approved && !r.changed_pending);
+    const visible = policy.filter(req.principal!.role, usable, (r) => ({
+      exposedName: r.exposed_name,
+      serverId: r.server_id,
+    }));
+    res.json({
+      tools: visible
+        .map((t) => ({
+          name: t.exposed_name,
+          server: t.slug,
+          description: t.description,
+          inputSchema: t.input_schema,
+          annotations: t.annotations,
+        }))
+        .sort((a, b) => (a.name < b.name ? -1 : 1)),
+    });
+  });
+
+  return router;
+}
+
+/** Stable id helper, exported so routes and seeding agree. */
+export const newId = randomUUID;

@@ -1,0 +1,314 @@
+/**
+ * The downstream MCP endpoint: the single URL every client and the dashboard
+ * chat agent connect to.
+ *
+ * WHY THE LOW-LEVEL Server AND NOT McpServer
+ *
+ * McpServer wants a zod schema per tool. We are a proxy: our tools' schemas are
+ * whatever the upstreams published, as raw JSON Schema. Round-tripping those
+ * through zod would lose or mangle keywords we do not model. The low-level
+ * Server lets us pass each upstream's inputSchema through untouched, which is
+ * both more honest and less code. The SDK's own guidance names this as the layer
+ * for "a gateway that forwards whatever method arrives".
+ *
+ * STATELESS BY CONSTRUCTION
+ *
+ * createMcpHandler builds a fresh Server per HTTP request and keeps nothing
+ * between requests, so any replica can serve any request with no sticky
+ * sessions. A fresh instance per request also avoids the cross-caller response
+ * leak that CVE-2026-25536 describes, which came from sharing one server object
+ * between callers.
+ *
+ * BOTH PROTOCOL ERAS
+ *
+ * The default legacy posture is 'stateless', so this one endpoint answers
+ * 2026-07-28 clients and 2025-era clients alike. We deliberately do NOT use
+ * legacy:'reject': that is the posture Microsoft's gateway took, and it locks
+ * out MCP Inspector's default mode and any client still on the older revision.
+ */
+
+import {
+  Server,
+  createMcpHandler,
+  type McpHttpHandler,
+  type AuthInfo,
+  type CallToolResult,
+  type ListToolsResult,
+  type Tool,
+} from '@modelcontextprotocol/server';
+import { createHash } from 'node:crypto';
+import type { Config, Role } from '../config.js';
+import type { Db } from '../db/index.js';
+import { log } from '../log.js';
+import { PolicyEngine } from '../auth/policy.js';
+import { UpstreamManager, describeUpstreamError } from './upstream.js';
+
+/** Identity the HTTP layer attaches to a verified request. */
+export interface GatewayPrincipal {
+  userId: string;
+  userEmail: string;
+  role: Role;
+  apiKeyId: string | null;
+  actor: 'mcp' | 'chat';
+}
+
+function principalOf(authInfo: AuthInfo | undefined): GatewayPrincipal | undefined {
+  const extra = authInfo?.extra as GatewayPrincipal | undefined;
+  if (!extra?.userId) return undefined;
+  return extra;
+}
+
+/** Digest of the arguments, so the audit log records shape without storing PII. */
+function argDigest(args: unknown): string {
+  try {
+    return createHash('sha256').update(JSON.stringify(args ?? null)).digest('hex').slice(0, 16);
+  } catch {
+    return 'unserialisable';
+  }
+}
+
+export interface GatewayMcp {
+  handler: McpHttpHandler;
+  /** Tell every connected modern client that the tool set changed. */
+  notifyToolsChanged: () => void;
+}
+
+export function createGatewayMcp(
+  cfg: Config,
+  db: Db,
+  upstreams: UpstreamManager,
+  policy: PolicyEngine,
+): GatewayMcp {
+  /**
+   * Resolve the caller's visible tool set, and the routing table for it.
+   *
+   * Routing is an exact-name lookup built here, never a parse of the exposed
+   * name. That is the point: a caller cannot craft a name that "parses" into a
+   * server they have no access to, because parsing is not how dispatch works.
+   */
+  async function visibleTools(role: Role) {
+    const rows = await db.listCatalog();
+    const usable = rows.filter(
+      (r) =>
+        r.enabled &&
+        r.approved &&
+        // A definition that changed since approval is withheld until an admin
+        // looks at the diff. This is the rug-pull defence.
+        !r.changed_pending,
+    );
+    return policy.filter(role, usable, (r) => ({
+      exposedName: r.exposed_name,
+      serverId: r.server_id,
+    }));
+  }
+
+  /**
+   * Upstream schemas are raw JSON Schema that we pass through untouched, so we
+   * assert rather than model their shape. The only normalisation is to ensure
+   * an object schema has `type: "object"`: some servers omit it, and clients
+   * that validate reject the tool outright if it is missing.
+   */
+  function passthroughSchema(schema: unknown): Tool['inputSchema'] {
+    const base =
+      schema && typeof schema === 'object' && !Array.isArray(schema)
+        ? (schema as Record<string, unknown>)
+        : {};
+    if (base.type === undefined) {
+      return { ...base, type: 'object' } as Tool['inputSchema'];
+    }
+    return base as Tool['inputSchema'];
+  }
+
+  const handler = createMcpHandler(async (ctx) => {
+    const principal = principalOf(ctx.authInfo);
+    const server = new Server(
+      { name: 'urumi-gateway', version: '0.1.0', title: 'Urumi MCP Gateway' },
+      { capabilities: { tools: { listChanged: true } } },
+    );
+
+    server.setRequestHandler('tools/list', async (): Promise<ListToolsResult> => {
+      // An unauthenticated request never reaches here: the HTTP layer rejects
+      // it with 401 before the handler runs. This is belt and braces.
+      if (!principal) {
+        return { tools: [], cacheScope: 'private', ttlMs: 0 };
+      }
+
+      const tools = await visibleTools(principal.role);
+
+      return {
+        // Deterministic order, as the spec asks for.
+        tools: tools
+          .map(
+            (t): Tool => ({
+              name: t.exposed_name,
+              ...(t.title ? { title: t.title } : {}),
+              ...(t.description ? { description: t.description } : {}),
+              inputSchema: passthroughSchema(t.input_schema),
+              ...(t.output_schema
+                ? { outputSchema: passthroughSchema(t.output_schema) }
+                : {}),
+              ...(t.annotations ? { annotations: t.annotations as Tool['annotations'] } : {}),
+            }),
+          )
+          .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
+        // 'private' because this list varies by the caller's role. Marking it
+        // public would let a shared cache serve one member's tool list to
+        // another.
+        cacheScope: 'private',
+        // Zero, because any positive TTL would keep a disabled server's tools
+        // alive in a client that honours it.
+        ttlMs: 0,
+      };
+    });
+
+    server.setRequestHandler('tools/call', async (request): Promise<CallToolResult> => {
+      const started = new Date();
+      const t0 = Date.now();
+      const params = (request as { params?: { name?: string; arguments?: Record<string, unknown> } })
+        .params;
+      const exposedName = params?.name ?? '';
+      const args = params?.arguments ?? {};
+
+      const finish = async (
+        outcome: 'success' | 'error' | 'timeout' | 'denied',
+        opts: { serverId?: string | null; slug?: string | null; tool?: string; errorClass?: string },
+      ) => {
+        await db.writeAudit({
+          userId: principal?.userId ?? null,
+          userEmail: principal?.userEmail ?? null,
+          apiKeyId: principal?.apiKeyId ?? null,
+          actor: principal?.actor ?? 'mcp',
+          serverId: opts.serverId ?? null,
+          serverSlug: opts.slug ?? null,
+          tool: opts.tool ?? exposedName,
+          exposedName,
+          startedAt: started,
+          durationMs: Date.now() - t0,
+          outcome,
+          errorClass: opts.errorClass ?? null,
+          argDigest: argDigest(args),
+        });
+      };
+
+      if (!principal) {
+        await finish('denied', { errorClass: 'UNAUTHENTICATED' });
+        return { content: [{ type: 'text', text: 'not authenticated' }], isError: true };
+      }
+
+      // Look the name up in the caller's OWN visible set, so an unknown tool
+      // and a forbidden tool are indistinguishable to the caller. That avoids
+      // turning the error into an oracle for what exists.
+      const visible = await visibleTools(principal.role);
+      const entry = visible.find((t) => t.exposed_name === exposedName);
+
+      if (!entry) {
+        // Distinguish, for the audit log only, between "does not exist" and
+        // "exists but is not yours".
+        const all = await db.listCatalog();
+        const exists = all.find((t) => t.exposed_name === exposedName);
+        const denied = Boolean(exists);
+        await finish(denied ? 'denied' : 'error', {
+          serverId: exists?.server_id ?? null,
+          slug: exists?.slug ?? null,
+          tool: exists?.original_name ?? exposedName,
+          errorClass: denied ? 'POLICY_DENIED' : 'UNKNOWN_TOOL',
+        });
+
+        if (denied && exists) {
+          const reason =
+            policy.evaluate(principal.role, {
+              exposedName,
+              serverId: exists.server_id,
+            }).reason ?? 'not permitted';
+          return {
+            content: [{ type: 'text', text: `Not permitted: ${reason}.` }],
+            isError: true,
+          };
+        }
+        return {
+          content: [
+            {
+              type: 'text',
+              text:
+                `Unknown tool "${exposedName}". Call tools/list to see the current set; ` +
+                `it may have changed if a server was disabled or removed.`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      const row = await db.findUpstream(entry.server_id);
+      if (!row || !row.enabled) {
+        await finish('denied', {
+          serverId: entry.server_id,
+          slug: entry.slug,
+          tool: entry.original_name,
+          errorClass: 'SERVER_DISABLED',
+        });
+        return {
+          content: [
+            {
+              type: 'text',
+              text:
+                `The server providing "${exposedName}" is disabled, so the tool is no longer ` +
+                `available. Call tools/list to refresh.`,
+            },
+          ],
+          isError: true,
+        };
+      }
+
+      try {
+        const result = await upstreams.callTool(row, entry.original_name, args);
+        await finish('success', {
+          serverId: row.id,
+          slug: row.slug,
+          tool: entry.original_name,
+        });
+        // The upstream's result is returned as-is: content blocks, structured
+        // content and isError all pass straight through. Rewriting it here
+        // would hide information the caller asked for.
+        return result as CallToolResult;
+      } catch (err) {
+        const { reason, errorClass } = describeUpstreamError(err);
+        await finish(errorClass === 'TIMEOUT' ? 'timeout' : 'error', {
+          serverId: row.id,
+          slug: row.slug,
+          tool: entry.original_name,
+          errorClass,
+        });
+        log.warn('upstream call failed', { slug: row.slug, tool: entry.original_name, reason });
+
+        // An upstream failure is a TOOL error, not a protocol error. The spec
+        // is clear on this split, and it matters: an isError result lets the
+        // model read the message and adapt, where a protocol error usually
+        // aborts the whole turn.
+        return {
+          content: [
+            {
+              type: 'text',
+              text:
+                `The "${row.slug}" server could not complete ${entry.original_name}: ${reason}. ` +
+                `Other servers are unaffected.`,
+            },
+          ],
+          isError: true,
+        };
+      }
+    });
+
+    return server;
+  });
+
+  return {
+    handler,
+    notifyToolsChanged: () => {
+      // Reaches 2026-07-28 clients holding a subscriptions/listen stream.
+      // Clients on the stateless legacy path get no push, which is why a call
+      // to a disabled tool is still rejected with a clear message above.
+      handler.notify.toolsChanged();
+      log.debug('notified clients: tools/list_changed');
+    },
+  };
+}

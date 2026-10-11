@@ -41,14 +41,19 @@ import type { Config } from '../config.js';
 import { log } from '../log.js';
 
 export class WooError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly wooCode?: string,
-    readonly detail?: string,
-  ) {
+  // Explicit fields rather than constructor parameter properties: Node's
+  // type-stripping refuses parameter properties, and avoiding them lets
+  // `node --test` run straight off the TypeScript source with no build step.
+  readonly status: number;
+  readonly wooCode: string | undefined;
+  readonly detail: string | undefined;
+
+  constructor(message: string, status: number, wooCode?: string, detail?: string) {
     super(message);
     this.name = 'WooError';
+    this.status = status;
+    this.wooCode = wooCode;
+    this.detail = detail;
   }
 }
 
@@ -70,7 +75,10 @@ export class WooClient {
   private storeInfo: StoreInfo | undefined;
   private readonly authHeader: string;
 
-  constructor(private readonly cfg: Config) {
+  private readonly cfg: Config;
+
+  constructor(cfg: Config) {
+    this.cfg = cfg;
     // Basic auth carrying a WordPress Application Password.
     this.authHeader =
       'Basic ' + Buffer.from(`${cfg.wpUser}:${cfg.wpAppPassword}`).toString('base64');
