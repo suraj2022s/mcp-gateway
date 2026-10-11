@@ -310,9 +310,11 @@ Two deliberate behaviours that look wrong and are not:
 
 One related gotcha: the gateway does not subscribe to an upstream's own
 `tools/list_changed`. A tool added upstream while the gateway runs is picked up
-on the next catalogue refresh, which happens at boot, when a server recovers, or
-when an admin saves that server. Saving it in the dashboard (`PATCH
-/api/servers/:id`) forces a probe and a refresh immediately.
+on the next catalogue refresh, which is a background loop on
+`CATALOG_INTERVAL_MS` (5 minutes by default), and also runs at boot, when a
+server recovers, and when an admin saves that server. If you do not want to wait
+for the loop, saving the server in the dashboard (`PATCH /api/servers/:id`)
+forces a probe and a refresh immediately.
 
 `scripts/netpol-proof.sh` demonstrates the isolation side of this in three
 separate steps, and ends by stating what it does *not* cover (`exec` and

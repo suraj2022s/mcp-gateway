@@ -25,7 +25,7 @@ k3s version as the VPS target (v1.37.1).
 | Isolation | the store's MCP server unreachable from an unrelated namespace, and has no Ingress and no NodePort |
 | Audit | calls attributed to the right user; denials recorded, not just successes; argument digest stored rather than raw arguments |
 
-Unit tests: **71 passing** (56 gateway, 15 woo-mcp). All four services typecheck
+Unit tests: **76 passing** (61 gateway, 15 woo-mcp). All four services typecheck
 clean and the dashboard builds for production.
 
 ## All four layers work
@@ -77,6 +77,14 @@ clean and the dashboard builds for production.
 - **The reference upstream is fetched with npx at container start**, so its pod
   needs egress on first boot. It is granted only 443, holds no Secret, and its
   environment-dumping and URL-fetching tools are denied by policy.
+- **A cancelled tool call keeps running inside woo-mcp.** The gateway aborts its
+  own request, but `services/woo-mcp/src/tools/index.ts` reads no AbortSignal,
+  so a paginating `list_orders` runs to completion regardless, bounded at
+  `maxPages x wpTimeoutMs`. Wasted work, not a correctness problem, and the
+  client already has its error.
+- **The gateway does not subscribe to an upstream's own list_changed.** A tool
+  change on a healthy upstream is picked up by the catalog loop within
+  `CATALOG_INTERVAL_MS` (5 minutes by default) rather than immediately.
 - **The chat agent's history is turns only.** Intermediate tool exchanges stay on
   the server, so a follow-up question cannot reference a specific earlier tool
   result by name. Sending partial tool exchanges back would be malformed, so the

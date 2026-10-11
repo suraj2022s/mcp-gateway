@@ -14,11 +14,18 @@
  * The loop runs in the backend, never the browser, so the LLM key never leaves
  * the cluster.
  *
- * PROVIDER-AGNOSTIC
+ * TWO PROVIDERS
  *
- * Plain OpenAI-compatible chat completions over fetch. No vendor SDK, because
- * every candidate provider for a free tier speaks this shape and a vendor SDK
- * would make switching a code change rather than a values change.
+ * This file is the OpenAI-compatible path: plain chat completions over fetch,
+ * which covers Gemini, Groq, OpenRouter and a local Ollama. Switching between
+ * any of those is a values change, not a code change.
+ *
+ * Claude is NOT served from here. It delegates to AnthropicAgent, and on the
+ * default configuration that is the path taken, because LLM_MODEL defaults to
+ * claude-opus-5-5 and the provider is inferred from the model name. An earlier
+ * version of this comment claimed there was no vendor SDK at all, which stopped
+ * being true the moment the Anthropic provider was added; see
+ * src/agent/anthropic.ts for why Claude does not go through the shim.
  *
  * SCHEMA SANITISATION
  *

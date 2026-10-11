@@ -5,8 +5,10 @@
  *
  * 1. tools/list is ALWAYS served from the Postgres catalog, never by fanning
  *    out to upstreams. That is what makes "a slow or dead upstream must not
- *    break tool listing" true by construction rather than by hope. A background
- *    loop refreshes the catalog.
+ *    break tool listing" true by construction rather than by hope. Two
+ *    background loops keep it current: a fast health probe, and a slower
+ *    catalog refresh (see start()). The cost is that a tool added upstream is
+ *    invisible for up to one catalog interval.
  *
  * 2. Clients are constructed with versionNegotiation auto. In SDK v2 a client
  *    you build yourself speaks ONLY the 2025 handshake unless you ask for
@@ -28,6 +30,15 @@
  * 5. Health probing uses server/discover for modern upstreams and ping for
  *    legacy ones, because ping was REMOVED in 2026-07-28. Probing a modern
  *    server with ping would mark a healthy server dead.
+ *
+ * WHAT THIS DELIBERATELY DOES NOT DO
+ *
+ * It does not subscribe to an upstream's own notifications/tools/list_changed.
+ * A 2026-era upstream can push that over a subscriptions/listen stream, and
+ * acting on it would make a tool change visible immediately instead of within
+ * one catalog interval. Holding a long-lived stream open per upstream is real
+ * additional state and failure handling, so the polling loop is the simpler
+ * trade and the cost is bounded staleness rather than a missed change.
  */
 
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
@@ -45,6 +56,31 @@ export interface UpstreamToolDef {
   inputSchema: unknown;
   outputSchema?: unknown;
   annotations?: Record<string, unknown>;
+}
+
+/**
+ * Bound a promise that has no timeout option of its own.
+ *
+ * `client.connect()` takes no deadline, so without this a dead upstream would
+ * hold the caller for as long as the transport's own fetch allows. The rejection
+ * is shaped so describeUpstreamError classifies it as a timeout.
+ */
+async function withDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`timed out after ${ms}ms while ${what}`);
+          err.name = 'TimeoutError';
+          reject(err);
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 /** A readable reason, derived from whatever the SDK or Node actually threw. */
@@ -94,9 +130,43 @@ interface Connection {
   era: 'modern' | 'legacy';
 }
 
+/**
+ * The deadline baked into one connection's fetch.
+ *
+ * A connection's transport is built once and cached, so the AbortSignal its
+ * fetch carries applies to every later request on that connection: the
+ * handshake, tools/list, every tools/call and every health probe. It therefore
+ * has to be the LOOSEST deadline any of them legitimately needs, leaving the
+ * finer per-operation limits to be enforced where they belong, as SDK request
+ * timeouts.
+ *
+ * Getting this backwards was a real bug. The fetch used to be built with
+ * connectTimeoutMs (3 s), which silently became the ceiling for every
+ * tools/call too, so any tool taking over three seconds failed as a timeout no
+ * matter what its 30 s call timeout said.
+ *
+ * Exported, and pure, so the invariant can be asserted directly rather than
+ * inferred from a timing test: no per-operation deadline may exceed this one.
+ */
+export function transportDeadlineFor(
+  server: Pick<UpstreamRow, 'call_timeout_ms'>,
+  cfg: Pick<
+    Config,
+    'defaultCallTimeoutMs' | 'listTimeoutMs' | 'healthTimeoutMs' | 'connectTimeoutMs'
+  >,
+): number {
+  return Math.max(
+    server.call_timeout_ms || cfg.defaultCallTimeoutMs,
+    cfg.listTimeoutMs,
+    cfg.healthTimeoutMs,
+    cfg.connectTimeoutMs,
+  );
+}
+
 export class UpstreamManager {
   private connections = new Map<string, Connection>();
   private healthTimer: NodeJS.Timeout | undefined;
+  private catalogTimer: NodeJS.Timeout | undefined;
   /** Called after any change that alters the visible tool set. */
   private onCatalogChange: (() => void) | undefined;
 
@@ -173,11 +243,20 @@ export class UpstreamManager {
       { versionNegotiation: { mode: 'auto' } },
     );
 
+    // See transportDeadlineFor: the transport is cached, so its signal bounds
+    // every later request on this connection and must be the loosest of them.
     const transport = new StreamableHTTPClientTransport(new URL(server.url), {
-      fetch: this.buildFetch(server, this.cfg.connectTimeoutMs),
+      fetch: this.buildFetch(server, transportDeadlineFor(server, this.cfg)),
     });
 
-    await client.connect(transport);
+    // The handshake still fails fast. A dead upstream must not hold a request
+    // open for the full call deadline, so connect is bounded separately rather
+    // than inheriting the transport's.
+    await withDeadline(
+      client.connect(transport),
+      this.cfg.connectTimeoutMs,
+      `connecting to ${server.slug}`,
+    );
 
     // getDiscoverResult() is undefined on a connected client when the upstream
     // only speaks the 2025 protocol.
@@ -265,6 +344,18 @@ export class UpstreamManager {
     originalName: string,
     args: Record<string, unknown>,
   ): Promise<unknown> {
+    /*
+     * The per-server value always wins, and it always exists: the column is
+     * NOT NULL DEFAULT 30000 and the API bounds it to 1000..120000, so the
+     * fallback below is unreachable for any row that came from the database.
+     * It is kept only for a hand-constructed row in a test.
+     *
+     * The consequence, which is easy to miss: UPSTREAM_CALL_TIMEOUT_MS does
+     * NOT change the deadline for an already-registered upstream. It is the
+     * default applied when one is REGISTERED (see http/api.ts), so changing the
+     * environment variable affects new servers, not existing ones. Changing an
+     * existing server's deadline is an edit in the dashboard.
+     */
     const timeout = server.call_timeout_ms || this.cfg.defaultCallTimeoutMs;
     let conn: Connection;
     try {
@@ -382,22 +473,50 @@ export class UpstreamManager {
 
   start(): void {
     if (this.healthTimer) return;
-    const tick = () => {
+
+    const probeTick = () => {
       void this.probeAll().catch((err) => log.error('health loop error', { err: String(err) }));
     };
     // Probe soon after boot so the dashboard is not blank, then on the interval.
-    setTimeout(tick, 2000).unref();
-    this.healthTimer = setInterval(tick, this.cfg.healthIntervalMs);
+    setTimeout(probeTick, 2000).unref();
+    this.healthTimer = setInterval(probeTick, this.cfg.healthIntervalMs);
     this.healthTimer.unref();
-    log.info('health loop started', {
-      intervalMs: this.cfg.healthIntervalMs,
+
+    /*
+     * A SEPARATE, slower loop re-reads every enabled upstream's tool list.
+     *
+     * This was missing, and its absence quietly disabled a security control.
+     * refreshAll() ran once at boot, and probe() re-read the catalog only when
+     * a server RECOVERED from being unreachable. So a server that stayed
+     * healthy was never re-discovered, which means the definition hash in
+     * tool_catalog could never detect a change: the whole rug-pull defence
+     * depended on a refresh that only happened after an outage.
+     *
+     * It is deliberately slower than the health probe. Health is a cheap
+     * server/discover or ping; this is a full tools/list per upstream plus a
+     * transaction, so running it every 30 seconds would be wasteful for data
+     * that rarely changes.
+     */
+    const catalogTick = () => {
+      void this.refreshAll().catch((err) =>
+        log.error('catalog loop error', { err: String(err) }),
+      );
+    };
+    this.catalogTimer = setInterval(catalogTick, this.cfg.catalogIntervalMs);
+    this.catalogTimer.unref();
+
+    log.info('health and catalog loops started', {
+      healthIntervalMs: this.cfg.healthIntervalMs,
+      catalogIntervalMs: this.cfg.catalogIntervalMs,
       threshold: this.cfg.unhealthyThreshold,
     });
   }
 
   async stop(): Promise<void> {
     if (this.healthTimer) clearInterval(this.healthTimer);
+    if (this.catalogTimer) clearInterval(this.catalogTimer);
     this.healthTimer = undefined;
+    this.catalogTimer = undefined;
     await Promise.allSettled([...this.connections.keys()].map((id) => this.dropConnection(id)));
   }
 }

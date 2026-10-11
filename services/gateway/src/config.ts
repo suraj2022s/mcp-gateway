@@ -59,6 +59,15 @@ export interface Config {
   healthIntervalMs: number;
   healthTimeoutMs: number;
   unhealthyThreshold: number;
+  /**
+   * How often every enabled upstream's tool list is re-read.
+   *
+   * Separate from, and slower than, the health probe: health is one cheap round
+   * trip, this is a full tools/list plus a transaction per upstream. It must
+   * exist at all because the tool-definition hash can only detect a change if
+   * something re-reads the definitions.
+   */
+  catalogIntervalMs: number;
 
   /** Per-key rate limit. */
   rateLimitPerMinute: number;
@@ -163,6 +172,7 @@ export function loadConfig(): Config {
     healthIntervalMs: optionalInt('HEALTH_INTERVAL_MS', 30000),
     healthTimeoutMs: optionalInt('HEALTH_TIMEOUT_MS', 10000),
     unhealthyThreshold: optionalInt('UNHEALTHY_THRESHOLD', 3),
+    catalogIntervalMs: optionalInt('CATALOG_INTERVAL_MS', 300_000),
 
     rateLimitPerMinute: optionalInt('RATE_LIMIT_PER_MINUTE', 120),
 

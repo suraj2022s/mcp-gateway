@@ -228,7 +228,11 @@ export function createApiRouter(deps: ApiDeps): Router {
     enabled: z.boolean().default(true),
     credentialHeader: z.string().max(100).optional(),
     credential: z.string().max(4000).optional(),
-    callTimeoutMs: z.number().int().min(1000).max(120000).default(30000),
+    // Defaulted from configuration rather than a literal, so
+    // UPSTREAM_CALL_TIMEOUT_MS is the deadline new servers actually get. It was
+    // a hardcoded 30000 here, which made that setting dead configuration: the
+    // column is NOT NULL so the fallback in UpstreamManager never fired.
+    callTimeoutMs: z.number().int().min(1000).max(120000).default(cfg.defaultCallTimeoutMs),
   });
 
   router.post('/servers', auth, requireAdmin, async (req, res) => {

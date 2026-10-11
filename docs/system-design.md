@@ -207,7 +207,7 @@ all, the name is truncated and 8 hex characters of
 matters: `get.sum` and `get-sum` both sanitise toward `get_sum`, so two
 different tools on the same server could otherwise collapse onto one exposed
 name. Hashing the **structured tuple** rather than a concatenated string is
-deliberate: `["woo", "a_b"]` and `["woo-a", "b"]` concatenate identically but
+deliberate: `["woo", "a-b"]` and `["woo-a", "b"]` concatenate identically but
 serialise differently, so a concatenation can collide where the tuple cannot.
 The digest is deterministic, so the name survives restarts and is identical on
 every replica.
@@ -289,9 +289,10 @@ A background loop refreshes the catalog, and both that refresh and the health
 sweep use `Promise.allSettled` across all servers, so one upstream that hangs
 for its full timeout cannot stall or reject the others.
 
-The cost, stated plainly: the list can be up to one refresh interval stale, so a
-tool an upstream added a moment ago is not visible instantly, and a tool that is
-in the catalog can still fail at call time. The second half is handled by
+The cost, stated plainly: the list can be up to one refresh interval stale
+(`CATALOG_INTERVAL_MS`, 5 minutes by default), so a tool an upstream added a
+moment ago is not visible instantly, and a tool that is in the catalog can still
+fail at call time. The second half is handled by
 returning a readable error rather than by pretending the list is authoritative.
 
 ### Timeouts

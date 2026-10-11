@@ -49,6 +49,12 @@ gateway:
   healthIntervalMs: 30000
   healthTimeoutMs: 10000
   unhealthyThreshold: 3
+  # How often every enabled upstream's tool list is re-read. Deliberately much
+  # slower than the health probe: health is one cheap round trip, this is a full
+  # tools/list plus a transaction per upstream. It has to exist at all because
+  # the tool-definition hash can only spot a change if something re-reads the
+  # definitions, so without this loop a rug-pull on a healthy server is invisible.
+  catalogIntervalMs: 300000
   rateLimitPerMinute: 120
   # Hosts accepted in the Host header, to blunt DNS rebinding. Empty means
   # accept anything, which is only safe behind an ingress that pins the host.

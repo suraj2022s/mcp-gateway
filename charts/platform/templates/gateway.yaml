@@ -143,6 +143,8 @@ spec:
               value: {{ .Values.gateway.healthTimeoutMs | quote }}
             - name: UNHEALTHY_THRESHOLD
               value: {{ .Values.gateway.unhealthyThreshold | quote }}
+            - name: CATALOG_INTERVAL_MS
+              value: {{ .Values.gateway.catalogIntervalMs | quote }}
             - name: RATE_LIMIT_PER_MINUTE
               value: {{ .Values.gateway.rateLimitPerMinute | quote }}
             - name: ALLOWED_HOSTS
