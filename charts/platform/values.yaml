@@ -84,11 +84,25 @@ postgres:
     requests: { cpu: 50m, memory: 128Mi }
     limits:   { cpu: 500m, memory: 384Mi }
 
-# The chat agent's model. Provider-agnostic: anything speaking the OpenAI
-# chat-completions shape works, so switching provider is a values change.
+# The chat agent's model.
+#
+# Two providers. `anthropic` uses the official Anthropic SDK against the real
+# Messages API; `openai-compatible` is plain chat-completions over fetch, which
+# covers Gemini, Groq, OpenRouter and a local Ollama. Leave `provider` empty to
+# infer it from the model name, so setting `model` alone does the right thing.
+#
+# Claude is deliberately NOT routed through the OpenAI-compatible shim that
+# Anthropic also publishes: the Messages API carries tool calls as content
+# blocks and has stop reasons (pause_turn, refusal) that a chat-completions
+# client cannot express, and this agent handles both.
+#
+# NOTE: a Claude.ai subscription is not an API key. API access is billed
+# separately through console.anthropic.com.
 llm:
+  provider: ""          # "anthropic" | "openai-compatible" | "" to infer
+  model: "claude-opus-5-5"
+  # Ignored by the anthropic provider, which uses the SDK's own endpoint.
   baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai"
-  model: "gemini-3.5-flash-lite"
   maxToolRounds: 6
 
 # ---------------------------------------------------------------- upstreams

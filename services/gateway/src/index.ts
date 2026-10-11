@@ -271,6 +271,7 @@ async function main(): Promise<void> {
       mcp: 'POST /mcp',
       api: '/api',
       llmConfigured: agent.configured,
+      llmProvider: agent.provider,
       llmModel: cfg.llm.model,
     });
   });

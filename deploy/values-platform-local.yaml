@@ -52,7 +52,15 @@ everything:
     - name: a
     - name: b
 
+# Chat agent model. Set secrets.llmApiKey in deploy/values-secrets.yaml to
+# enable it; without a key the chat endpoint says so rather than failing
+# obscurely.
+#
+# Claude needs an API key from console.anthropic.com (a Claude.ai subscription
+# does not include API access). To use a free Gemini key instead, change model
+# to e.g. gemini-3.5-flash-lite and the provider is inferred from the name.
 llm:
+  provider: ""
+  model: "claude-opus-5-5"
   baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai"
-  model: "gemini-3.5-flash-lite"
   maxToolRounds: 6

@@ -116,6 +116,10 @@ spec:
                 secretKeyRef:
                   name: {{ include "platform.secretName" . }}
                   key: bootstrap-admin-password
+            {{- with .Values.llm.provider }}
+            - name: LLM_PROVIDER
+              value: {{ . | quote }}
+            {{- end }}
             - name: LLM_BASE_URL
               value: {{ .Values.llm.baseUrl | quote }}
             - name: LLM_MODEL

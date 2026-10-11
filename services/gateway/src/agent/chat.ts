@@ -28,8 +28,14 @@
  * Without this the whole request fails with an opaque 400.
  */
 
+import type Anthropic from '@anthropic-ai/sdk';
 import type { Config } from '../config.js';
 import { log } from '../log.js';
+import { AnthropicAgent } from './anthropic.js';
+// Re-exported so existing importers (and the tests) have one place to find it.
+import { sanitiseSchemaForLlm } from './schema.js';
+
+export { sanitiseSchemaForLlm };
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
@@ -68,70 +74,23 @@ export interface ChatResult {
 }
 
 /**
- * Strip JSON Schema keywords that common function-calling APIs reject.
+ * Translate the wire history into Anthropic message params.
  *
- * Conservative: it removes what is known to break rather than trying to
- * translate. A tool with an unrepresentable constraint still works, it is just
- * described a little less precisely to the model.
+ * The dashboard sends back only completed user and assistant turns, never the
+ * intermediate tool_use and tool_result blocks, so there is nothing to
+ * reconstruct here. Anything else is dropped rather than guessed at: a
+ * half-reconstructed tool exchange is a malformed conversation and the API
+ * rejects it, which would be a confusing failure for the user.
  */
-export function sanitiseSchemaForLlm(schema: unknown, depth = 0): Record<string, unknown> {
-  if (depth > 8 || schema === null || typeof schema !== 'object' || Array.isArray(schema)) {
-    return { type: 'object' };
+function toAnthropicHistory(history: ChatMessage[]): Anthropic.MessageParam[] {
+  const out: Anthropic.MessageParam[] = [];
+  for (const m of history) {
+    if ((m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content) {
+      out.push({ role: m.role, content: m.content });
+    }
   }
-  const src = schema as Record<string, unknown>;
-  const out: Record<string, unknown> = {};
-
-  const DROP = new Set([
-    '$schema',
-    '$id',
-    '$ref',
-    '$defs',
-    'definitions',
-    'exclusiveMinimum',
-    'exclusiveMaximum',
-    'additionalProperties',
-    'patternProperties',
-    'const',
-    'examples',
-    'default',
-    'oneOf',
-    'allOf',
-    'not',
-    'if',
-    'then',
-    'else',
-  ]);
-
-  for (const [k, v] of Object.entries(src)) {
-    if (DROP.has(k)) continue;
-
-    if (k === 'anyOf' && Array.isArray(v)) {
-      // Collapse `anyOf` to its first object-ish branch. Typically it exists
-      // only to express nullability, so losing it costs little.
-      const first = v.find((b) => b && typeof b === 'object');
-      if (first) Object.assign(out, sanitiseSchemaForLlm(first, depth + 1));
-      continue;
-    }
-
-    if (k === 'properties' && v && typeof v === 'object') {
-      const props: Record<string, unknown> = {};
-      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
-        props[pk] = sanitiseSchemaForLlm(pv, depth + 1);
-      }
-      out.properties = props;
-      continue;
-    }
-
-    if (k === 'items') {
-      out.items = sanitiseSchemaForLlm(v, depth + 1);
-      continue;
-    }
-
-    out[k] = v;
-  }
-
-  if (out.type === undefined && out.properties !== undefined) out.type = 'object';
-  if (out.type === undefined) out.type = 'string';
+  // The Messages API requires the first turn to be a user turn.
+  while (out.length > 0 && out[0].role !== 'user') out.shift();
   return out;
 }
 
@@ -146,6 +105,11 @@ Rules you must follow:
 
 export class ChatAgent {
   private readonly cfg: Config;
+  /**
+   * Built lazily, so a deployment with no key configured still starts and the
+   * chat endpoint reports that cleanly instead of the pod crash-looping.
+   */
+  private anthropic: AnthropicAgent | undefined;
 
   constructor(cfg: Config) {
     this.cfg = cfg;
@@ -153,6 +117,10 @@ export class ChatAgent {
 
   get configured(): boolean {
     return Boolean(this.cfg.llm.apiKey);
+  }
+
+  get provider(): string {
+    return this.cfg.llm.provider;
   }
 
   /**
@@ -171,12 +139,20 @@ export class ChatAgent {
     if (!this.configured) {
       return {
         reply:
-          'The chat agent has no LLM configured. Set LLM_API_KEY (and optionally LLM_BASE_URL ' +
-          'and LLM_MODEL) in the gateway Secret to enable it.',
+          'The chat agent has no model configured. Set secrets.llmApiKey in the platform values ' +
+          'to enable it. For Claude that is an API key from console.anthropic.com, which is ' +
+          'billed separately from a Claude.ai subscription.',
         invocations: [],
         rounds: 0,
         stoppedBecause: 'error',
       };
+    }
+
+    // Claude goes through the official SDK and the real Messages API, not the
+    // OpenAI-compatible shim. See src/agent/anthropic.ts for why.
+    if (this.cfg.llm.provider === 'anthropic') {
+      this.anthropic ??= new AnthropicAgent(this.cfg);
+      return this.anthropic.run(userMessage, toAnthropicHistory(history), tools, callTool);
     }
 
     const messages: ChatMessage[] = [

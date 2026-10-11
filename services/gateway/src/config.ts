@@ -63,8 +63,22 @@ export interface Config {
   /** Per-key rate limit. */
   rateLimitPerMinute: number;
 
-  /** Chat agent LLM. Provider-agnostic: anything OpenAI-compatible. */
+  /**
+   * Chat agent model.
+   *
+   * Two providers, chosen by `provider`:
+   *   'anthropic'        the official Anthropic SDK against the Messages API
+   *   'openai-compatible' plain chat-completions over fetch, which covers
+   *                       Gemini, Groq, OpenRouter, Ollama and the rest
+   *
+   * Claude is NOT routed through the OpenAI-compatible shim even though one
+   * exists. The Messages API differs in ways this agent depends on: tool calls
+   * are content blocks rather than a separate field, `stop_reason` carries
+   * `pause_turn` and `refusal` cases a chat-completions client cannot express,
+   * and thinking and effort have no equivalent. See src/agent/anthropic.ts.
+   */
   llm: {
+    provider: 'anthropic' | 'openai-compatible';
     baseUrl: string;
     apiKey: string | undefined;
     model: string;
@@ -88,6 +102,27 @@ export interface Config {
    */
   upstreamAllowSuffixes: string[];
   upstreamAllowPublicHttps: boolean;
+}
+
+/**
+ * Pick the chat provider.
+ *
+ * Explicit LLM_PROVIDER wins. Otherwise it is inferred from the model name,
+ * because getting this wrong is a silent failure rather than a loud one: a
+ * Claude model sent to a chat-completions endpoint fails with an opaque 404,
+ * and the reverse sends a Gemini model name to Anthropic. Inferring from the
+ * name means setting LLM_MODEL alone does the right thing.
+ */
+function resolveProvider(): 'anthropic' | 'openai-compatible' {
+  const explicit = process.env.LLM_PROVIDER;
+  if (explicit === 'anthropic' || explicit === 'openai-compatible') return explicit;
+  if (explicit) {
+    throw new Error(
+      `LLM_PROVIDER must be "anthropic" or "openai-compatible", got ${JSON.stringify(explicit)}`,
+    );
+  }
+  const model = process.env.LLM_MODEL ?? 'claude-opus-5-5';
+  return /^claude-/.test(model) ? 'anthropic' : 'openai-compatible';
 }
 
 export function loadConfig(): Config {
@@ -132,9 +167,10 @@ export function loadConfig(): Config {
     rateLimitPerMinute: optionalInt('RATE_LIMIT_PER_MINUTE', 120),
 
     llm: {
+      provider: resolveProvider(),
       baseUrl: process.env.LLM_BASE_URL ?? 'https://generativelanguage.googleapis.com/v1beta/openai',
       apiKey: process.env.LLM_API_KEY || undefined,
-      model: process.env.LLM_MODEL ?? 'gemini-3.5-flash-lite',
+      model: process.env.LLM_MODEL ?? 'claude-opus-5-5',
       maxToolRounds: optionalInt('LLM_MAX_TOOL_ROUNDS', 6),
     },
 
