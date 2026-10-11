@@ -1,0 +1,320 @@
+# Urumi — WooCommerce hosting with a team MCP gateway on Kubernetes
+
+A WooCommerce store, an MCP server written from scratch that exposes its products
+and orders as tools, a gateway that aggregates every registered MCP server behind
+one endpoint, and a dashboard with a chat agent that uses those tools.
+
+Everything runs in Kubernetes. The same Helm charts install locally and on a k3s
+VPS; only values differ.
+
+```
+make bootstrap && make cluster-up && make images && make store-up && make platform-up && make verify
+```
+
+The last command asserts every requirement against the live cluster and prints a
+pass/fail table. The current result is **26 passed, 0 failed**.
+
+---
+
+## What is here
+
+| Layer | Where | State |
+|---|---|---|
+| WooCommerce store on Kubernetes | [charts/store/](charts/store/), [services/wordpress/](services/wordpress/) | working |
+| WooCommerce MCP server (written here, not installed) | [services/woo-mcp/](services/woo-mcp/) | working |
+| Gateway, aggregating every upstream behind one MCP endpoint | [services/gateway/](services/gateway/) | working |
+| React dashboard | [services/dashboard/](services/dashboard/) | working |
+| Chat agent, acting as the logged-in user | [services/gateway/src/agent/](services/gateway/src/agent/) | working |
+| Two further upstreams, so three in total | [services/fx-mcp/](services/fx-mcp/), [charts/platform/](charts/platform/) | working |
+
+Honest status, including what is **not** done, is in [STATUS.md](STATUS.md).
+
+Design documents: [system design and tradeoffs](docs/system-design.md),
+[MCP internals](docs/mcp-internals.md), [threat model](docs/threat-model.md),
+[production and VPS](docs/production.md).
+
+---
+
+## Local setup
+
+### What you need
+
+- Docker, and a Linux shell. On Windows that means WSL2 with Docker Engine
+  inside it; Docker Desktop is not required.
+- `kubectl`, `helm` (3.12 or newer, tested on 3.22) and `k3d` (tested on 5.9).
+  They do not need root: see [tools without sudo](#installing-the-tools-without-sudo).
+- About 4 GB of RAM free for the cluster.
+- Node 22 only if you want to run the services outside containers. The images
+  build their own.
+
+### On Windows, keep WSL alive first
+
+WSL shuts the distribution down when its last process exits, which stops Docker
+and takes any running cluster with it. Each `wsl.exe … <command>` would otherwise
+be a fresh boot. Hold it open before you start:
+
+```bash
+# Leave this running in its own terminal, or keep any WSL shell open.
+wsl.exe -d Ubuntu --exec sleep infinity
+```
+
+Kernel `uptime` will not reveal the problem, because WSL2 shares one VM kernel
+across distributions. The symptom is a cluster that was healthy a minute ago
+answering nothing.
+
+### Bring it up
+
+```bash
+# 1. Generate every secret once. Writes deploy/values-secrets.yaml, which is
+#    gitignored. It prints the WordPress and dashboard admin passwords.
+make bootstrap
+
+# 2. Create the local cluster. k3s v1.37.1, the same version as the VPS target,
+#    with its bundled Traefik as the ingress controller.
+make cluster-up
+
+# 3. Build the images and load them into the cluster.
+#    The WordPress image downloads WooCommerce, so it is skipped unless asked for.
+WITH_WORDPRESS=true make images
+
+# 4. The store: WordPress, MariaDB, the Woo MCP server, and a bootstrap Job that
+#    installs and configures WooCommerce.
+make store-up
+
+# 5. The platform: gateway, Postgres, dashboard, and the extra upstreams.
+make platform-up
+
+# 6. Prove it works.
+make verify
+```
+
+Then open:
+
+| | URL | Credentials |
+|---|---|---|
+| Storefront | http://shop.localtest.me:8080 | — |
+| WooCommerce admin | http://shop.localtest.me:8080/wp-admin | `admin` / from `make bootstrap` |
+| Dashboard | http://app.localtest.me:8080 | `admin@urumi.local` / from `make bootstrap` |
+| MCP endpoint | http://app.localtest.me:8080/mcp | your API key |
+
+### The local domain approach
+
+`*.localtest.me` is real public DNS that resolves to `127.0.0.1`. No hosts-file
+edit, and it works for browsers and for `curl` alike, which `*.localhost` does
+not: browsers resolve that but `getaddrinfo` generally does not, so a healthcheck
+that works in Chrome fails in a shell script.
+
+`k3d` publishes the cluster load balancer on host port 8080, and WSL2 forwards
+localhost from Windows into the distribution. Verified on this machine: a Windows
+browser reaches a pod through the Ingress in 8 to 43 ms with nothing added to
+`hosts`.
+
+Two things worth knowing. The port is part of the hostname as far as WordPress is
+concerned, so `WP_HOME` carries `:8080`; drop it and WordPress issues canonical
+redirects that break assets and the REST API. And a local resolver may synthesise
+a NAT64 `AAAA` record for these names which does not connect; the stack falls
+back to IPv4 immediately, but if a name ever stalls, that is why, and a hosts
+entry fixes it. For a recorded demo, adding hosts entries removes the DNS from
+the equation entirely.
+
+### Installing the tools without sudo
+
+All three are single binaries and install into your home directory:
+
+```bash
+mkdir -p ~/.local/bin && export PATH="$HOME/.local/bin:$PATH"
+
+curl -sSLo ~/.local/bin/kubectl "https://dl.k8s.io/release/v1.37.1/bin/linux/amd64/kubectl"
+chmod +x ~/.local/bin/kubectl
+
+curl -sSLo /tmp/helm.tgz https://get.helm.sh/helm-v3.22.0-linux-amd64.tar.gz
+tar -xzf /tmp/helm.tgz -C /tmp && install -m 0755 /tmp/linux-amd64/helm ~/.local/bin/helm
+
+curl -sSLo ~/.local/bin/k3d https://github.com/k3d-io/k3d/releases/download/v5.9.0/k3d-linux-amd64
+chmod +x ~/.local/bin/k3d
+```
+
+Add `export PATH="$HOME/.local/bin:$PATH"` to your shell profile.
+
+---
+
+## How to drive it
+
+### Place an order
+
+Through the browser, which is what the demo shows:
+
+1. Open http://shop.localtest.me:8080 — the shop page is the front page.
+2. Add a product to the cart, go to checkout.
+3. Fill the address, choose **Cash on delivery**, place the order.
+4. Confirm it at http://shop.localtest.me:8080/wp-admin → WooCommerce → Orders.
+
+Or scripted, which is what CI and the pre-demo check use:
+
+```bash
+scripts/checkout-cod.sh
+# ==> ORDER PLACED
+#     order_id: 17
+#     status:   processing
+```
+
+It uses the WooCommerce Store API with a cart token, so no browser or session is
+needed.
+
+### Connect an external MCP client
+
+Sign in to the dashboard, open **API keys**, and generate one. The plaintext is
+shown exactly once, with the client snippets pre-filled.
+
+```bash
+claude mcp add --transport http urumi http://app.localtest.me:8080/mcp \
+  --header "Authorization: Bearer urumi_…"
+```
+
+Cursor, in `.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "urumi": {
+      "url": "http://app.localtest.me:8080/mcp",
+      "headers": { "Authorization": "Bearer urumi_…" }
+    }
+  }
+}
+```
+
+MCP Inspector, which is the quickest way to see the aggregated catalogue:
+
+```bash
+npx @modelcontextprotocol/inspector --cli http://app.localtest.me:8080/mcp \
+  --transport http --header "Authorization: Bearer urumi_…" --method tools/list
+```
+
+One URL and one key gets every tool from every enabled server. The upstream
+servers' own credentials are never needed and cannot be read.
+
+### Use the chat agent
+
+Set a model key before `make platform-up`, in `deploy/values-secrets.yaml`:
+
+```yaml
+  llmApiKey: "sk-ant-…"
+```
+
+For Claude that is an API key from **console.anthropic.com**. A Claude.ai
+subscription does not include API access; it is billed separately. The provider
+is inferred from the model name, so a Gemini or Groq key works by changing
+`llm.model` instead.
+
+Then open the dashboard's **Chat** view and ask:
+
+- *How many orders came in today, and what is the total revenue?*
+- *What was today's order revenue converted to EUR?* — this one needs two
+  different upstream servers, and the model chains them itself.
+- *Create a product called Brass Table Lamp priced at 2499.* — refused for a
+  member, allowed for an admin.
+
+Every tool call it makes is shown with its arguments, duration and outcome, and
+appears in the audit log under your name.
+
+---
+
+## Production, on a VPS
+
+Same charts, different values. See [docs/production.md](docs/production.md) for
+the full path; in outline:
+
+```bash
+curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.1+k3s1 \
+  INSTALL_K3S_EXEC="server --write-kubeconfig-mode 0644 --tls-san <your-ip>" sh -
+
+helm upgrade --install store-a charts/store -n store-a --create-namespace \
+  -f deploy/values-prod.yaml -f deploy/values-secrets.yaml \
+  --set store.host=shop.example.com
+
+helm upgrade --install urumi charts/platform -n urumi --create-namespace \
+  -f deploy/values-platform-prod.yaml -f deploy/values-secrets.yaml \
+  --set host=app.example.com
+```
+
+What changes between local and production is only: the ingress hosts, TLS on,
+replica counts, resource sizes, the log level, the image registry and pull
+policy, the Host-header allowlist, and cookie security. Nothing structural. k3s
+bundles the same Traefik that k3d does, which is the reason one set of plain
+`Ingress` manifests serves both.
+
+---
+
+## Repository layout
+
+```
+charts/store/          one WooCommerce store per Helm release, in its own namespace
+charts/platform/       gateway, Postgres, dashboard, and the non-store upstreams
+services/woo-mcp/      the WooCommerce MCP server: 5 tools over Streamable HTTP
+services/fx-mcp/       a small currency MCP server that requires a bearer token
+services/gateway/      MCP endpoint, upstream manager, REST API, chat agent
+services/dashboard/    React dashboard
+services/wordpress/    WordPress + WP-CLI + pinned WooCommerce, one image
+deploy/                values files, k3d cluster config
+scripts/               verify-e2e.sh, checkout-cod.sh, build-images.sh, vps-install.sh
+docs/                  system design, MCP internals, threat model, production
+```
+
+---
+
+## Tests
+
+```bash
+make verify                                    # 26 assertions against the live cluster
+cd services/gateway  && npm test               # 51 unit tests
+cd services/woo-mcp  && npm test               # 15 unit tests
+cd services/dashboard && npx tsc --noEmit      # typecheck
+make lint                                      # helm lint + render both charts
+```
+
+The unit tests concentrate on the things that are wrong in subtle ways rather
+than loudly: store-timezone arithmetic across midnight and a daylight-saving
+transition, the tool-name collision scheme against three different client
+limits, the SSRF allowlist, credential encryption, and API-key hashing.
+
+---
+
+## Useful commands
+
+```bash
+make cluster-info          # what is running
+make store-logs            # follow the WooCommerce bootstrap Job
+make platform-logs         # follow the gateway
+make netpol-proof          # show the MCP server is unreachable except from the gateway
+make store-down            # uninstall the store (PVCs and Secrets are kept)
+make cluster-down          # delete the cluster and everything in it
+```
+
+---
+
+## Notes on a few choices
+
+These are the decisions a reader is most likely to question. The reasoning for
+all of them, with what each one costs, is in
+[docs/system-design.md](docs/system-design.md).
+
+- **The gateway is written here, not adopted.** Fifteen open-source MCP gateways
+  were evaluated. None covers this brief, and every candidate fails at least two
+  hard requirements without forking.
+- **The MCP server talks to WooCommerce over the REST API**, authenticating with
+  a WordPress Application Password. Not WooCommerce consumer keys: over plain
+  in-cluster HTTP WooCommerce attempts only OAuth 1.0a, and it builds the
+  signature base string from the site's stored home URL, so a caller using the
+  cluster Service name signs a different URL than the server and gets 401 however
+  correct the signer is.
+- **Orders are read only through WooCommerce**, never SQL. They live in HPOS
+  tables, so queries against `wp_posts` find nothing at all.
+- **One endpoint serves two MCP protocol revisions**, the current stateless
+  2026-07-28 and the 2025-era one that MCP Inspector still defaults to.
+- **`tools/list` is served from a database catalogue**, never by fanning out to
+  upstreams, which is what makes a dead server unable to break listing for the
+  others.
+- **Gateway readiness ignores upstream health** on purpose. Tying them together
+  would let one dead upstream pull the gateway out of its Service and break calls
+  to every other server.

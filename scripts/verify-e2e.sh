@@ -337,6 +337,88 @@ else
 fi
 
 echo
+echo "============= CHAT AGENT =============="
+
+# The agent runs as the logged-in dashboard user by connecting to the gateway's
+# own /mcp endpoint, so these checks exercise the same auth, policy and audit
+# path as an external client. Skipped when no model key is configured, rather
+# than failing: the rest of the system does not depend on it.
+if ! grep -q 'llmApiKey: ""' "$SECRETS"; then
+  CHAT="$(api POST /api/chat '{"message":"How many orders came in today, and what is the total revenue?"}')"
+  CHATCHK="$(python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+if 'reply' not in d:
+    print('ERR', json.dumps(d)[:200]); raise SystemExit
+tools = [i['tool'] for i in d.get('invocations', [])]
+print('OK', d.get('stoppedBecause'), (d.get('actingAs') or {}).get('email'), ','.join(tools) or 'none')
+" <<<"$CHAT")"
+  if [[ "$CHATCHK" == OK* ]]; then
+    read -r _ STOPPED ACTING TOOLS <<<"$CHATCHK"
+    if [[ "$STOPPED" == "answered" && "$TOOLS" == *woo__list_orders* ]]; then
+      ok "the chat agent answered by calling ${TOOLS}, acting as ${ACTING}"
+    else
+      bad "chat agent answers from tools" "stopped=${STOPPED} tools=${TOOLS}"
+    fi
+  else
+    bad "chat agent" "${CHATCHK}"
+  fi
+
+  # The two-upstream requirement, driven by the model rather than hardcoded.
+  CROSS="$(api POST /api/chat '{"message":"What was today'"'"'s order revenue converted to EUR?"}')"
+  CROSSTOOLS="$(python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+print(','.join(sorted({i['tool'].split('__')[0] for i in d.get('invocations', [])})))
+" <<<"$CROSS")"
+  if [[ "$CROSSTOOLS" == *woo* && "$CROSSTOOLS" == *fx* ]]; then
+    ok "one prompt made the agent use two different upstreams (${CROSSTOOLS})"
+  else
+    bad "two-upstream prompt via the agent" "only used: ${CROSSTOOLS:-none}"
+  fi
+
+  # Its calls must be attributable, which is the whole point of the agent
+  # connecting as the user rather than as itself.
+  CHAT_AUDIT="$(api GET '/api/audit?limit=200' | python3 -c "
+import sys, json
+e = json.load(sys.stdin).get('entries', [])
+c = [x for x in e if x.get('actor') == 'chat']
+print(len(c), (c[0].get('user_email') if c else 'none'))
+")"
+  read -r N_CHAT CHAT_WHO <<<"$CHAT_AUDIT"
+  if [[ "${N_CHAT:-0}" -ge 2 && "$CHAT_WHO" == *@* ]]; then
+    ok "the agent's ${N_CHAT} calls are in the audit log as actor 'chat', attributed to ${CHAT_WHO}"
+  else
+    bad "chat calls audited" "found ${N_CHAT:-0} chat entries (user ${CHAT_WHO})"
+  fi
+else
+  note "chat agent checks skipped: secrets.llmApiKey is empty"
+fi
+
+echo
+echo "============== DASHBOARD =============="
+
+# The dashboard is served by its own pod, while /api and /mcp on the same host
+# must reach the gateway. That split is what lets a member paste ONE URL into a
+# client, so it is worth asserting rather than assuming.
+APP_HOST="${APP_HOST:-app.localtest.me:8080}"
+DASH_CODE="$(curl -s -m 20 -o /tmp/verify-dash.html -w '%{http_code}' -H "Host: ${APP_HOST}" "${TRAEFIK}/")"
+if [[ "$DASH_CODE" == "200" ]] && grep -q 'id="root"' /tmp/verify-dash.html; then
+  ok "the dashboard is served at the platform host"
+else
+  bad "dashboard served" "HTTP ${DASH_CODE} from ${TRAEFIK} with Host ${APP_HOST}"
+fi
+
+API_VIA_INGRESS="$(curl -s -m 20 -o /dev/null -w '%{http_code}' -H "Host: ${APP_HOST}" "${TRAEFIK}/api/auth/me")"
+MCP_VIA_INGRESS="$(curl -s -m 20 -o /dev/null -w '%{http_code}' -X POST -H "Host: ${APP_HOST}" \
+  -H 'content-type: application/json' -d '{}' "${TRAEFIK}/mcp")"
+if [[ "$API_VIA_INGRESS" == "401" && "$MCP_VIA_INGRESS" == "401" ]]; then
+  ok "/api and /mcp on the same host reach the gateway and refuse anonymous callers (401, 401)"
+else
+  bad "ingress path routing" "/api gave ${API_VIA_INGRESS}, /mcp gave ${MCP_VIA_INGRESS}; both should be 401"
+fi
+
+echo
 echo "============== ISOLATION =============="
 
 # 17. The store's MCP server is unreachable from an unrelated namespace.

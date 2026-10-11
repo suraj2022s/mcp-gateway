@@ -86,10 +86,9 @@ cluster-info: ## Show what is running
 .PHONY: lint
 lint: ## Lint and render both charts
 	helm lint charts/store -f $(LOCAL_VALUES) -f $(SECRETS)
-	@echo "--- rendering store chart"
-	@helm template $(STORE_RELEASE) charts/store -n $(STORE_NS) \
-	  -f $(LOCAL_VALUES) -f $(SECRETS) --set store.host=$(STORE_HOST) > /dev/null
-	@echo "store chart renders cleanly"
+	helm lint charts/platform -f deploy/values-platform-local.yaml -f $(SECRETS)
+	@helm template $(STORE_RELEASE) charts/store -n $(STORE_NS) -f $(LOCAL_VALUES) -f $(SECRETS) --set store.host=$(STORE_HOST) > /dev/null && echo "store chart renders cleanly"
+	@helm template urumi charts/platform -n $(GATEWAY_NS) -f deploy/values-platform-local.yaml -f $(SECRETS) --set host=$(APP_HOST) > /dev/null && echo "platform chart renders cleanly"
 
 .PHONY: store-up
 store-up: ## Install or upgrade the store (WordPress + MariaDB + woo-mcp)

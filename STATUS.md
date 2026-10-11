@@ -5,61 +5,57 @@ Honest state of the build. Updated 2026-10-11.
 Nothing is marked done unless it was verified against the live cluster. Where a
 thing is unproven, it says so.
 
-## One command proves most of it
+## One command proves it
 
 ```
 make verify          # scripts/verify-e2e.sh
 ```
 
-Latest run: **21 passed, 0 failed** against a live k3d cluster running the same
+Latest run: **26 passed, 0 failed** against a live k3d cluster running the same
 k3s version as the VPS target (v1.37.1).
 
-| Area | Assertions that pass |
+| Area | What passes |
 |---|---|
-| Store | storefront public to a logged-out visitor, products rendered, real Cash-on-Delivery order created through the Store API |
-| Gateway | 4 upstreams registered and Connected; both protocol eras negotiated from one codebase; identical tool names coexist; credentials never returned by the API |
+| Store | storefront public to a logged-out visitor, products rendered, real Cash-on-Delivery order placed through the Store API |
+| Gateway | 4 upstreams registered and Connected; both MCP protocol eras negotiated from one codebase; identical tool names coexist; credentials never returned by the API |
 | External client | user B sees 31 tools from 4 servers with one URL and one key; `cacheScope: private`; today's orders correct in the store timezone; a second upstream answers in the same session |
 | Team and control | member refused a write tool on the call; revoked key rejected 401 on the next call; disabling a server removes its tools and refuses calls to them; deleting one upstream pod leaves other servers working |
-| Isolation | the store's MCP server is unreachable from an unrelated namespace, and has no Ingress and no NodePort |
+| Chat agent | answers by calling `woo__list_orders` as the logged-in user; one prompt makes it use two different upstreams; its calls land in the audit log as `actor=chat` attributed to that user |
+| Dashboard | served at the platform host; `/api` and `/mcp` on the same host reach the gateway and refuse anonymous callers |
+| Isolation | the store's MCP server unreachable from an unrelated namespace, and has no Ingress and no NodePort |
 | Audit | calls attributed to the right user; denials recorded, not just successes; argument digest stored rather than raw arguments |
 
-Unit tests: **60 passing**, 15 on timezone arithmetic and 45 on naming,
-policy, SSRF, credential encryption and key hashing. Both services typecheck
-clean.
+Unit tests: **66 passing** (51 gateway, 15 woo-mcp). All four services typecheck
+clean and the dashboard builds for production.
 
-## Built and verified
+## All four layers work
 
-- **Store layer.** WordPress, WooCommerce 11.2.1, MariaDB, persistent storage,
-  automated idempotent bootstrap that proves its own REST credential before
-  exiting.
+- **Store.** WordPress, WooCommerce 11.2.1, MariaDB, persistent storage, and an
+  idempotent bootstrap Job that proves its own REST credential before exiting.
 - **WooCommerce MCP server.** Five tools over Streamable HTTP, both protocol
-  eras, PII masked for non-admins, no-op status changes rejected, order notes
-  attributing agent actions back into WooCommerce.
-- **Gateway.** Tool aggregation and routing, per-user hashed API keys, two
-  roles plus per-tool policy, audit log, upstream health with three-strike
-  thresholds, per-key rate limiting, SSRF guard, encrypted upstream
-  credentials.
-- **Two extra upstreams.** A self-written currency server that requires a
-  bearer token, and the official reference server run twice to demonstrate the
-  collision scheme.
-- **Kubernetes.** Two Helm charts, probes and resource limits on every
-  workload, default-deny NetworkPolicies, no hardcoded secrets.
+  eras, PII masked for non-admins, no-op status changes rejected, and order
+  notes attributing agent actions back into WooCommerce itself.
+- **Gateway.** Tool aggregation and routing, per-user hashed API keys, two roles
+  plus per-tool policy, audit log, upstream health with three-strike thresholds,
+  per-key rate limiting, SSRF guard, encrypted upstream credentials.
+- **Dashboard and chat agent.** Seven views covering every user story. The agent
+  connects to the gateway's own MCP endpoint as the logged-in user, so there is
+  no second permission path, and it is verified against Claude Opus 5.5.
+- **Three upstreams**, as required: the WooCommerce server, a self-written
+  currency server that requires a bearer token, and the official reference
+  server run twice to demonstrate the collision scheme.
+- **Kubernetes.** Two Helm charts, probes and resource limits on every workload,
+  default-deny NetworkPolicies, no hardcoded secrets.
 
-## Not built yet
+## Not done yet
 
-- **React dashboard.** The API it talks to is complete and exercised, but there
-  is no UI. Every admin and member user story is currently satisfied through
-  the REST API rather than a browser. This is the largest remaining gap.
-- **Chat agent, end to end.** The tool loop is written and the agent connects
-  to the gateway's own endpoint as the logged-in user, but it has not been run
-  against a real model: `secrets.llmApiKey` is empty. Nothing about the loop is
-  verified yet.
-- **VPS deployment.** `values-prod.yaml`, the k3s install and cert-manager TLS
-  are not written.
-- **Documents.** README, system design and tradeoffs, threat model, runbook,
-  requirements traceability. The reasoning exists in code comments and commit
-  messages but has not been collected into the deliverables the brief names.
+- **VPS deployment.** `values-prod.yaml`, the k3s install script and
+  cert-manager TLS are not written. This is the next piece of work.
+- **Documents.** README is written. The system design, MCP internals and threat
+  model documents the brief names are still outstanding; the reasoning exists in
+  code comments and commit messages but has not been collected.
 - **Multi-store bonus.** Not started, and gated behind the above.
+- **Demo video.** Not recorded.
 
 ## Known issues and accepted limitations
 
@@ -70,16 +66,21 @@ clean.
 - **WordPress serves as uid 33 but Apache starts as root** to bind port 80.
   Moving it to 8080 to run fully non-root is possible and not done, so this is a
   documented exception rather than a silent one.
-- **Rate limiting is per replica, not cluster-wide.** With N gateway replicas
-  the effective limit is N times the configured one. A shared Redis bucket would
-  fix it; the honest statement is here rather than a pretence otherwise.
-- **`kubectl port-forward` bypasses NetworkPolicy**, because it goes through the
-  API server to the kubelet rather than across the pod network. That is how the
-  verification script reaches the gateway. NetworkPolicy constrains the network,
-  not someone holding cluster credentials.
+- **Rate limiting is per replica, not cluster-wide.** With N gateway replicas the
+  effective limit is N times the configured one. A shared Redis bucket would fix
+  it; the honest statement is here rather than a pretence otherwise.
+- **`kubectl port-forward` and `kubectl exec` bypass NetworkPolicy**, because
+  they go through the API server to the kubelet rather than across the pod
+  network. That is how the verification script reaches the gateway. It means
+  cluster credentials are equivalent to full access, which the threat model
+  treats as such rather than claiming otherwise.
 - **The reference upstream is fetched with npx at container start**, so its pod
   needs egress on first boot. It is granted only 443, holds no Secret, and its
   environment-dumping and URL-fetching tools are denied by policy.
+- **The chat agent's history is turns only.** Intermediate tool exchanges stay on
+  the server, so a follow-up question cannot reference a specific earlier tool
+  result by name. Sending partial tool exchanges back would be malformed, so the
+  fix is server-side session storage rather than a client change.
 - **WSL tears down its distro when the last process exits**, stopping Docker and
   the cluster with it, so a keepalive process is required locally. Kernel
   `uptime` does not reveal this because WSL2 shares one VM kernel across distros.
