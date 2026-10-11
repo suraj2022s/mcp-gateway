@@ -118,13 +118,14 @@ export function Servers({ me }: { me: Principal }) {
                 <span className="server-title">{s.name}</span>
                 <span className="pill neutral">{s.slug}</span>
                 <StatusPill status={s.status} />
-                {s.credential.set && (
+                {s.credential?.set && (
                   <span className="pill off" title="A credential is configured. Its value is never sent to the browser.">
                     credential {s.credential.hint ?? 'set'}
                   </span>
                 )}
               </div>
-              <div className="server-url">{s.url}</div>
+              {/* Admin-only: a member has no business seeing upstream URLs. */}
+              {s.url && <div className="server-url">{s.url}</div>}
               {s.status === 'unreachable' && s.statusReason && (
                 <div className="small" style={{ color: 'var(--red)', marginTop: 5 }}>
                   {s.statusReason}
@@ -144,8 +145,8 @@ export function Servers({ me }: { me: Principal }) {
                         : 'not yet known'}
                   </strong>
                 </span>
-                <span>timeout: {s.callTimeoutMs} ms</span>
-                <span>last probe: {when(s.lastProbeAt)}</span>
+                {s.callTimeoutMs !== undefined && <span>timeout: {s.callTimeoutMs} ms</span>}
+                {s.lastProbeAt !== undefined && <span>last probe: {when(s.lastProbeAt)}</span>}
               </div>
             </div>
 
@@ -212,6 +213,24 @@ export function Servers({ me }: { me: Principal }) {
                         withheld until an admin re-approves it. That is the defence against a server
                         earning trust and then rewriting its descriptions to steer the model.
                       </span>
+                      {/*
+                        The actual before and after. Without this the Approve
+                        button was a blind click on text with no baseline, which
+                        is not a review. A description is precisely the field an
+                        attacker rewrites, so it is the one worth showing.
+                      */}
+                      {(() => {
+                        const diff = s.changed?.find((c) => c.originalName === t.originalName);
+                        if (!diff) return null;
+                        return (
+                          <div style={{ marginTop: 8 }}>
+                            <div className="muted small">Previously approved:</div>
+                            <pre className="snippet">{diff.previousDescription ?? '(no description)'}</pre>
+                            <div className="muted small" style={{ marginTop: 6 }}>Now claims:</div>
+                            <pre className="snippet">{diff.currentDescription ?? '(no description)'}</pre>
+                          </div>
+                        );
+                      })()}
                       {isAdmin && (
                         <div style={{ marginTop: 6 }}>
                           <button

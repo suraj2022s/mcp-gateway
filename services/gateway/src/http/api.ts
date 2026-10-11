@@ -140,30 +140,46 @@ export function createApiRouter(deps: ApiDeps): Router {
 
   // --------------------------------------------------------------- servers
 
-  router.get('/servers', auth, async (_req, res) => {
+  /**
+   * The server list, scoped to what the caller should see.
+   *
+   * A member gets a REDUCED view, which matters: they need to know which
+   * servers exist and whether they are healthy to make sense of the tools they
+   * can call, but they have no business knowing the upstream URLs, whether a
+   * credential is configured, or that tools exist which they are denied.
+   *
+   * Returning the full record to everyone was the original behaviour and it was
+   * wrong. A member could read every upstream URL, every credential hint, and
+   * the complete unfiltered catalogue including tools policy forbids them. None
+   * of that let them CALL anything, because tools/call re-checks policy, but it
+   * is exactly the reconnaissance an attacker wants and it contradicts the
+   * brief's requirement that members never see upstream configuration.
+   */
+  router.get('/servers', auth, async (req, res) => {
+    const isAdmin = req.principal?.role === 'admin';
     const servers = await db.listUpstreams();
     const catalog = await db.listCatalog();
 
     res.json({
       servers: servers.map((s) => {
-        const tools = catalog.filter((c) => c.server_id === s.id);
-        return {
+        const all = catalog.filter((c) => c.server_id === s.id);
+        // A member sees only the tools their role may actually use, through the
+        // same policy engine that filters tools/list. One source of truth.
+        const tools = isAdmin
+          ? all
+          : policy.filter(req.principal!.role, all, (t) => ({
+              exposedName: t.exposed_name,
+              serverId: t.server_id,
+            }));
+
+        const base = {
           id: s.id,
           slug: s.slug,
           name: s.name,
-          url: s.url,
           enabled: s.enabled,
           // Presented exactly as the brief asks: Connected / Unreachable / Disabled.
           status: s.enabled ? s.status : 'disabled',
-          statusReason: s.status_reason,
           protocolEra: s.protocol_era,
-          lastProbeAt: s.last_probe_at,
-          callTimeoutMs: s.call_timeout_ms,
-          // Write-only field: never the credential itself.
-          credential: {
-            header: s.credential_header,
-            ...describeSecret(s.credential_ciphertext, cfg.credentialKey),
-          },
           toolCount: tools.length,
           tools: tools.map((t) => ({
             exposedName: t.exposed_name,
@@ -172,6 +188,34 @@ export function createApiRouter(deps: ApiDeps): Router {
             changedPending: t.changed_pending,
             annotations: t.annotations,
           })),
+        };
+
+        if (!isAdmin) return base;
+
+        return {
+          ...base,
+          url: s.url,
+          statusReason: s.status_reason,
+          lastProbeAt: s.last_probe_at,
+          callTimeoutMs: s.call_timeout_ms,
+          // Write-only field: never the credential itself, even for an admin.
+          credential: {
+            header: s.credential_header,
+            ...describeSecret(s.credential_ciphertext, cfg.credentialKey),
+          },
+          // Exposed so an admin re-approving a changed tool definition can see
+          // WHAT changed. Without this the Approve button is a blind click on
+          // text with no baseline, which is not a meaningful review.
+          changed: all
+            .filter((t) => t.changed_pending)
+            .map((t) => ({
+              originalName: t.original_name,
+              exposedName: t.exposed_name,
+              currentDescription: t.description,
+              previousDescription: t.previous_description,
+              previousSha256: t.previous_sha256,
+              currentSha256: t.definition_sha256,
+            })),
         };
       }),
     });

@@ -91,6 +91,14 @@ CREATE TABLE IF NOT EXISTS tool_catalog (
   approved          BOOLEAN NOT NULL DEFAULT TRUE,
   changed_pending   BOOLEAN NOT NULL DEFAULT FALSE,
   previous_sha256   TEXT,
+  -- The description as it was when last approved.
+  --
+  -- Storing the hash alone was not enough to be useful: it proves something
+  -- changed but shows an admin nothing to review, so the Approve button was a
+  -- blind click. A description is the field an attacker actually rewrites to
+  -- steer a model, so keeping the previous text is what makes re-approval a
+  -- real decision rather than a formality.
+  previous_description TEXT,
   first_seen_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (server_id, original_name)
@@ -149,3 +157,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS sessions_token_idx ON sessions (token_hash);
+
+-- Applied idempotently on every boot, so an existing deployment picks up
+-- columns added after it was first installed.
+ALTER TABLE tool_catalog ADD COLUMN IF NOT EXISTS previous_description TEXT;

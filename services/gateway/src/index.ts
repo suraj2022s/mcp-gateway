@@ -21,7 +21,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { loadConfig } from './config.js';
 import { log, setLogLevel } from './log.js';
 import { Db } from './db/index.js';
-import { PolicyEngine, isWriteTool } from './auth/policy.js';
+import { PolicyEngine, isWriteTool, isAlwaysDenied } from './auth/policy.js';
 import { UpstreamManager } from './mcp/upstream.js';
 import { createGatewayMcp } from './mcp/server.js';
 import { createApiRouter } from './http/api.js';
@@ -40,7 +40,14 @@ const agent = new ChatAgent(cfg);
 const limiter = new RateLimiter(cfg.rateLimitPerMinute);
 
 const { handler: mcpHandler, notifyToolsChanged } = createGatewayMcp(cfg, db, upstreams, policy);
-upstreams.setCatalogChangeHandler(notifyToolsChanged);
+upstreams.setCatalogChangeHandler(() => {
+  notifyToolsChanged();
+  // A newly discovered hazardous tool must be denied as soon as it appears,
+  // not at the next restart.
+  void denyHazardousTools().catch((err) =>
+    log.warn('could not apply hazardous-tool denials', { err: String(err) }),
+  );
+});
 
 async function reloadPolicy(): Promise<void> {
   policy.replace(await db.listPolicies());
@@ -77,6 +84,43 @@ async function seed(): Promise<void> {
     if (writeTools.length > 0) {
       log.info('seeded default member policy: write tools denied', { tools: writeTools });
     }
+  }
+
+  // Hazardous tools are denied to EVERY role, including admins, and this runs
+  // on every boot rather than only on a fresh install. That is deliberate: these
+  // tools arrive when an upstream is registered, which can be long after
+  // seeding, so a one-shot check would miss them entirely.
+  await denyHazardousTools();
+}
+
+/**
+ * Deny the reference server's environment-dumping and URL-fetching tools for
+ * both roles, idempotently.
+ *
+ * See ALWAYS_DENIED_TOOL_NAMES for why. This is enforcement for a claim the
+ * chart comment already made; previously nothing implemented it.
+ */
+async function denyHazardousTools(): Promise<void> {
+  const catalog = await db.listCatalog();
+  const hazardous = [...new Set(catalog.map((c) => c.exposed_name).filter(isAlwaysDenied))];
+  if (hazardous.length === 0) return;
+
+  const existing = await db.listPolicies();
+  const added: string[] = [];
+  for (const tool of hazardous) {
+    for (const role of ['admin', 'member'] as const) {
+      const already = existing.some(
+        (p) => p.role === role && p.exposed_name === tool && p.effect === 'deny',
+      );
+      if (already) continue;
+      await db.createPolicy(role, null, tool, 'deny');
+      added.push(`${role}:${tool}`);
+    }
+  }
+  if (added.length > 0) {
+    log.info('denied hazardous tools for every role', { rules: added });
+    await reloadPolicy();
+    notifyToolsChanged();
   }
 }
 

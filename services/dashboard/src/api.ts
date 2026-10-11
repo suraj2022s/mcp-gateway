@@ -33,21 +33,45 @@ export interface CatalogTool {
   annotations: Record<string, unknown> | null;
 }
 
+/** A tool whose upstream definition changed after it was approved. */
+export interface ChangedTool {
+  originalName: string;
+  exposedName: string;
+  currentDescription: string | null;
+  previousDescription: string | null;
+  previousSha256: string | null;
+  currentSha256: string;
+}
+
+/**
+ * A registered upstream server.
+ *
+ * The admin-only fields are OPTIONAL because the gateway returns a reduced
+ * record to members on purpose: they need to know which servers exist and
+ * whether they are healthy, but not the upstream URLs, whether a credential is
+ * configured, or that tools exist which they are denied. The types reflect that
+ * rather than letting a member view read `undefined` out of a field the
+ * compiler promised would be there.
+ */
 export interface UpstreamServer {
   id: string;
   slug: string;
   name: string;
-  url: string;
   enabled: boolean;
   status: ServerStatus;
-  statusReason: string | null;
   protocolEra: 'modern' | 'legacy' | null;
-  lastProbeAt: string | null;
-  callTimeoutMs: number;
-  /** Never the credential itself. `set` plus a tail, and nothing more. */
-  credential: { header: string | null; set: boolean; hint?: string };
   toolCount: number;
   tools: CatalogTool[];
+
+  // Admin only, from here down.
+  url?: string;
+  statusReason?: string | null;
+  lastProbeAt?: string | null;
+  callTimeoutMs?: number;
+  /** Never the credential itself. `set` plus a tail, and nothing more. */
+  credential?: { header: string | null; set: boolean; hint?: string };
+  /** The baseline an admin needs to review a changed definition. */
+  changed?: ChangedTool[];
 }
 
 export interface Member {

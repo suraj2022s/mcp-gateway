@@ -74,6 +74,7 @@ export interface CatalogRow {
   approved: boolean;
   changed_pending: boolean;
   previous_sha256: string | null;
+  previous_description: string | null;
 }
 
 export interface PolicyRow {
@@ -417,6 +418,12 @@ export class Db {
                                    THEN tool_catalog.definition_sha256
                                    ELSE tool_catalog.previous_sha256
                                  END,
+             -- Keep the text that was approved, so a reviewer has a baseline.
+             previous_description = CASE
+                                   WHEN tool_catalog.definition_sha256 <> EXCLUDED.definition_sha256
+                                   THEN tool_catalog.description
+                                   ELSE tool_catalog.previous_description
+                                 END,
              updated_at        = now()`,
           [
             serverId,
@@ -451,7 +458,9 @@ export class Db {
 
   async approveTool(serverId: string, originalName: string): Promise<boolean> {
     const rows = await this.query(
-      `UPDATE tool_catalog SET changed_pending = FALSE, approved = TRUE, previous_sha256 = NULL
+      `UPDATE tool_catalog
+          SET changed_pending = FALSE, approved = TRUE,
+              previous_sha256 = NULL, previous_description = NULL
         WHERE server_id = $1 AND original_name = $2 RETURNING original_name`,
       [serverId, originalName],
     );

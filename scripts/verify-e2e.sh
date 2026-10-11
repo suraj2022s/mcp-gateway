@@ -257,6 +257,54 @@ fi
 echo
 echo "========== TEAM AND CONTROL ==========="
 
+# A member must not be able to read upstream configuration.
+#
+# This was a real finding: /api/servers originally returned the full record to
+# every authenticated caller, so a member could read every upstream URL, every
+# credential hint, and the complete unfiltered catalogue including tools policy
+# forbids them. It never let them CALL anything, but it is exactly the
+# reconnaissance an attacker wants.
+MEMBER_JAR=/tmp/verify-member.txt
+rm -f "$MEMBER_JAR"
+curl -s -m 20 -c "$MEMBER_JAR" -X POST "${GW}/api/auth/login" -H 'content-type: application/json' \
+  -d '{"email":"userb@urumi.local","password":"user-b-password-123"}' >/dev/null
+MEMBER_VIEW="$(curl -s -m 25 -b "$MEMBER_JAR" "${GW}/api/servers")"
+LEAKS="$(python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+bad = []
+for s in d.get('servers', []):
+    for field in ('url', 'credential', 'statusReason', 'changed'):
+        if field in s:
+            bad.append(f\"{s['slug']}.{field}\")
+print(','.join(bad))
+" <<<"$MEMBER_VIEW")"
+CLUSTER_DNS="$(grep -c 'svc.cluster.local' <<<"$MEMBER_VIEW" || true)"
+if [[ -z "$LEAKS" && "$CLUSTER_DNS" == "0" ]]; then
+  ok "a member cannot read upstream URLs, credential state or the unfiltered catalogue"
+else
+  bad "member sees only a reduced server view" "leaked fields: ${LEAKS:-none}; cluster DNS occurrences: ${CLUSTER_DNS}"
+fi
+
+# Hazardous tools are denied to EVERY role, admin included.
+#
+# The reference server has a tool that returns every environment variable and
+# another that fetches arbitrary URLs. Exposing either to a model that also
+# holds order data is the lethal-trifecta shape. A chart comment claimed these
+# were denied by policy while nothing implemented it; this asserts the control
+# rather than the comment.
+HAZARD="$(mcp "tools/call" '"name":"everything-a__get-env","arguments":{}' "everything-a__get-env" "$KEY_B" | unwrap)"
+if python3 -c "
+import sys, json
+r = json.load(sys.stdin).get('result', {})
+txt = ((r.get('content') or [{}])[0].get('text') or '').lower()
+sys.exit(0 if r.get('isError') and 'not permitted' in txt else 1)
+" <<<"$HAZARD"; then
+  ok "an environment-dumping tool is refused for every role, not merely hidden"
+else
+  bad "hazardous tools denied" "everything-a__get-env was not refused"
+fi
+
 # 12. A member cannot use a write tool, and is told why.
 DENY="$(mcp "tools/call" '"name":"woo__create_product","arguments":{"name":"verify-should-fail","price":1}' "woo__create_product" "$KEY_B" | unwrap)"
 if python3 -c "

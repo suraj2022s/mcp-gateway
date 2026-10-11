@@ -21,13 +21,34 @@
  *   2. public HTTPS, with every private, loopback, link-local and metadata
  *      address rejected after resolution
  *
- * WHY RESOLVE AND PIN
+ * WHY THE CHECK RUNS ON EVERY CONNECTION
  *
  * A name that resolves to a public address at registration can resolve to
  * 169.254.169.254 a second later. That is DNS rebinding, and a check performed
  * once at registration does nothing against it. So the check runs on EVERY
- * outbound connection, not just registration, and the resolved address is
- * pinned for the connection that was checked.
+ * outbound connection rather than only when an admin saves the form.
+ *
+ * WHAT THIS DOES NOT DO, STATED PLAINLY
+ *
+ * It does NOT pin the resolved address. We resolve the name and judge the
+ * address, then hand the original URL to `fetch`, which resolves it again. A
+ * record that changes between those two lookups is not caught. That is a
+ * genuine time-of-check-to-time-of-use window, and re-checking per connection
+ * narrows it rather than closing it.
+ *
+ * Closing it properly means dialling the vetted IP directly while preserving
+ * the Host header and TLS SNI, which in Node means a custom dispatcher with its
+ * own `lookup`. That is worth doing and is not done; it is recorded as a known
+ * gap in docs/threat-model.md rather than papered over here.
+ *
+ * What actually contains the residual risk is the egress NetworkPolicy on the
+ * gateway pod, which permits only port 443 to public addresses and excludes
+ * every private range. So even a successful rebind cannot reach a private
+ * address, because the network refuses it independently of this code.
+ *
+ * A second honest limit: an in-cluster name is allowed by DNS SUFFIX without
+ * being resolved at all, so something like `kubernetes.default.svc` satisfies
+ * this guard. Again it is the egress policy that stops it, not this function.
  *
  * WHY CHECKS ON EVERY FETCH
  *

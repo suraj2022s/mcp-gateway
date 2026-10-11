@@ -105,7 +105,38 @@ export const MEMBER_WRITE_TOOL_PATTERNS = [
   'update_product',
 ];
 
+/** The upstream tool name, with any `slug__` prefix removed. */
+function unqualified(exposedName: string): string {
+  return exposedName.includes('__') ? exposedName.split('__').slice(1).join('__') : exposedName;
+}
+
 export function isWriteTool(exposedName: string): boolean {
-  const tail = exposedName.includes('__') ? exposedName.split('__').slice(1).join('__') : exposedName;
-  return MEMBER_WRITE_TOOL_PATTERNS.includes(tail);
+  return MEMBER_WRITE_TOOL_PATTERNS.includes(unqualified(exposedName));
+}
+
+/**
+ * Tools denied to EVERY role on sight, including admins.
+ *
+ * These come from the official MCP reference server, which we run as a third
+ * upstream to demonstrate protocol fallback and the collision scheme. Two of
+ * its tools are hazardous in a gateway that aggregates real store data:
+ *
+ *   get-env                 returns every environment variable in its process
+ *   gzip-file-as-resource   fetches an arbitrary URL, i.e. a request forgery
+ *                           primitive reachable through the tool surface
+ *
+ * Neither is denied because the reference server is untrustworthy. They are
+ * denied because exposing them to a model that also holds order data is the
+ * lethal-trifecta shape: private data, untrusted content, and an outbound
+ * channel in one context.
+ *
+ * This list previously existed only as a sentence in a chart comment claiming
+ * they "are denied by tool policy", while nothing in the code created any such
+ * rule. A documented control that is not implemented is worse than an absent
+ * one, because it stops anyone looking.
+ */
+export const ALWAYS_DENIED_TOOL_NAMES = ['get-env', 'gzip-file-as-resource'];
+
+export function isAlwaysDenied(exposedName: string): boolean {
+  return ALWAYS_DENIED_TOOL_NAMES.includes(unqualified(exposedName));
 }
