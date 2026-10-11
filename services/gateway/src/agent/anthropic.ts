@@ -170,6 +170,16 @@ export class AnthropicAgent {
           }) as AgentReply;
         }
       } catch (err) {
+        // Logged as well as returned. Before this, a failed model call produced
+        // nothing in the gateway log at all: the only trace was in the HTTP
+        // response, so an operator reading logs saw a silent gap.
+        log.warn('model request failed', {
+          round,
+          errorType: err instanceof Error ? err.constructor.name : typeof err,
+          status: (err as { status?: number })?.status,
+          cause: causeOf(err).trim() || undefined,
+          err: err instanceof Error ? err.message : String(err),
+        });
         return { reply: describeAnthropicError(err), invocations, rounds: round, stoppedBecause: 'error' };
       }
 
@@ -263,6 +273,34 @@ function textOf(message: AgentReply): string {
 }
 
 /**
+ * The underlying transport failure, when there is one.
+ *
+ * An APIConnectionError carries the real fault as its `cause`, but the useful
+ * part is usually nested further down: the SDK wraps undici, whose top-level
+ * message is the famously unhelpful "fetch failed", and the actual code
+ * (ETIMEDOUT, ENOTFOUND, ECONNREFUSED, a TLS error) sits on ITS cause. The
+ * first version of this function read one level and duly reported "fetch
+ * failed", which is how the chain came to be walked instead.
+ *
+ * So it descends looking for a `code`, and falls back to the deepest message it
+ * found. Bounded depth, because a cause chain can be circular.
+ */
+function causeOf(err: unknown): string {
+  let node: unknown = (err as { cause?: unknown })?.cause;
+  let fallback = '';
+  for (let depth = 0; node && depth < 5; depth++) {
+    const code = (node as { code?: string }).code;
+    if (code) return ` The transport reported ${code}.`;
+    const msg = node instanceof Error ? node.message : typeof node === 'string' ? node : '';
+    if (msg) fallback = msg;
+    const next = (node as { cause?: unknown }).cause;
+    if (next === node) break;
+    node = next;
+  }
+  return fallback ? ` The transport reported ${fallback}.` : '';
+}
+
+/**
  * Turn an SDK error into something a user can act on.
  *
  * Matched most-specific-first against the SDK's typed error classes rather than
@@ -286,10 +324,30 @@ function describeAnthropicError(err: unknown): string {
     return `The request was rejected as invalid: ${err.message}`;
   }
   if (err instanceof Anthropic.APIConnectionTimeoutError) {
-    return 'The model did not respond within the timeout.';
+    return `The model did not respond within the timeout.${causeOf(err)}`;
   }
   if (err instanceof Anthropic.APIConnectionError) {
-    return 'Could not reach the model provider. The gateway pod needs outbound HTTPS, which its NetworkPolicy allows on 443.';
+    /*
+     * The underlying cause is included deliberately.
+     *
+     * This message used to assert that the pod "needs outbound HTTPS, which its
+     * NetworkPolicy allows on 443", which named a cause instead of reporting
+     * one. When this actually fired, the NetworkPolicy was correct and the real
+     * fault was the host's network dropping egress: DNS resolved inside the
+     * cluster, and the connection then failed with ETIMEDOUT. The message sent
+     * the reader to the one component that was working.
+     *
+     * A connection error has several plausible causes that look identical from
+     * here, so the code reports the symptom and lists them rather than picking
+     * one.
+     */
+    return (
+      'Could not open a connection to the model provider.' +
+      causeOf(err) +
+      ' Check, in order: the host or node network, cluster DNS, and the ' +
+      'gateway egress NetworkPolicy, which must permit TCP 443 to public ' +
+      'addresses.'
+    );
   }
   if (err instanceof Anthropic.APIError) {
     return `The model provider returned an error (${err.status ?? 'unknown status'}): ${err.message}`;

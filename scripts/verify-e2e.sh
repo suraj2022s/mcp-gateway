@@ -54,11 +54,15 @@ JAR=/tmp/verify-cookies.txt
 rm -f "$JAR"
 
 api() { # method path [body]
-  local m="$1" p="$2" b="${3:-}"
+  # API_TIMEOUT overrides the per-request limit. Most calls are admin actions
+  # that answer in milliseconds, but a chat turn runs a real model with tool
+  # rounds and legitimately takes tens of seconds, so it sets its own. A limit
+  # tighter than the work is a test that fails for the wrong reason.
+  local m="$1" p="$2" b="${3:-}" t="${API_TIMEOUT:-30}"
   if [[ -n "$b" ]]; then
-    curl -s -m 30 -b "$JAR" -X "$m" "${GW}${p}" -H 'content-type: application/json' -d "$b"
+    curl -s -m "$t" -b "$JAR" -X "$m" "${GW}${p}" -H 'content-type: application/json' -d "$b"
   else
-    curl -s -m 30 -b "$JAR" -X "$m" "${GW}${p}"
+    curl -s -m "$t" -b "$JAR" -X "$m" "${GW}${p}"
   fi
 }
 
@@ -126,13 +130,29 @@ echo
 echo "============== GATEWAY ================"
 
 # 4. Every registered upstream reports Connected.
-SERVERS="$(api GET /api/servers)"
-read -r TOTAL CONNECTED SLUGS <<<"$(python3 -c "
+# Wait for the health loop to settle before asserting, rather than racing it.
+#
+# This matters because the suite kills an upstream pod later on, to prove one
+# dead server does not take the others down. A second run started soon after the
+# first therefore begins while that pod is still coming back, and a single
+# immediate read would report it unconnected and fail a check about something
+# the product does correctly. The product's own recovery window is the bound:
+# HEALTH_INTERVAL_MS is 30 s and UNHEALTHY_THRESHOLD is 3, so 120 s is past the
+# worst case. A genuinely dead upstream still fails, just 120 s later.
+SETTLE_DEADLINE=$((SECONDS + 120))
+while :; do
+  SERVERS="$(api GET /api/servers)"
+  read -r TOTAL CONNECTED SLUGS <<<"$(python3 -c "
 import sys,json
 d=json.load(sys.stdin)
 s=d['servers']
 print(len(s), sum(1 for x in s if x['status']=='connected'), ','.join(x['slug'] for x in s))
 " <<<"$SERVERS")"
+  [[ "$TOTAL" == "$CONNECTED" ]] && break
+  (( SECONDS >= SETTLE_DEADLINE )) && break
+  printf '        waiting for upstreams to settle (%s of %s connected)\r' "$CONNECTED" "$TOTAL"
+  sleep 5
+done
 if [[ "$TOTAL" -ge 3 && "$TOTAL" == "$CONNECTED" ]]; then
   ok "all ${TOTAL} upstreams report Connected (${SLUGS})"
 elif [[ "$TOTAL" -lt 3 ]]; then
@@ -392,37 +412,62 @@ echo "============= CHAT AGENT =============="
 # path as an external client. Skipped when no model key is configured, rather
 # than failing: the rest of the system does not depend on it.
 if ! grep -q 'llmApiKey: ""' "$SECRETS"; then
-  CHAT="$(api POST /api/chat '{"message":"How many orders came in today, and what is the total revenue?"}')"
+  # A model call with tool rounds takes tens of seconds, so this one does not
+  # use the default 30 s limit.
+  CHAT="$(API_TIMEOUT=180 api POST /api/chat '{"message":"How many orders came in today, and what is the total revenue?"}')"
+  # The reply is carried through to the failure line. When the model provider
+  # rate-limits or errors, the agent reports that IN the reply and sets
+  # stoppedBecause=error; without the text, such a failure is indistinguishable
+  # from the agent ignoring its tools, which are opposite problems.
   CHATCHK="$(python3 -c "
 import sys, json
-d = json.load(sys.stdin)
+raw = sys.stdin.read()
+if not raw.strip():
+    print('ERR empty response: the request hit the curl timeout or the gateway closed it')
+    raise SystemExit
+try:
+    d = json.loads(raw)
+except Exception as e:
+    print('ERR unparseable response:', str(e)[:80], raw[:120].replace(chr(10), ' ')); raise SystemExit
 if 'reply' not in d:
     print('ERR', json.dumps(d)[:200]); raise SystemExit
 tools = [i['tool'] for i in d.get('invocations', [])]
-print('OK', d.get('stoppedBecause'), (d.get('actingAs') or {}).get('email'), ','.join(tools) or 'none')
+reply = ' '.join((d.get('reply') or '').split())[:240] or '(empty reply)'
+print('OK', d.get('stoppedBecause'), (d.get('actingAs') or {}).get('email'), ','.join(tools) or 'none', reply)
 " <<<"$CHAT")"
   if [[ "$CHATCHK" == OK* ]]; then
-    read -r _ STOPPED ACTING TOOLS <<<"$CHATCHK"
+    read -r _ STOPPED ACTING TOOLS REPLY <<<"$CHATCHK"
     if [[ "$STOPPED" == "answered" && "$TOOLS" == *woo__list_orders* ]]; then
       ok "the chat agent answered by calling ${TOOLS}, acting as ${ACTING}"
     else
-      bad "chat agent answers from tools" "stopped=${STOPPED} tools=${TOOLS}"
+      bad "chat agent answers from tools" "stopped=${STOPPED} tools=${TOOLS} | ${REPLY}"
     fi
   else
     bad "chat agent" "${CHATCHK}"
   fi
 
   # The two-upstream requirement, driven by the model rather than hardcoded.
-  CROSS="$(api POST /api/chat '{"message":"What was today'"'"'s order revenue converted to EUR?"}')"
-  CROSSTOOLS="$(python3 -c "
+  CROSS="$(API_TIMEOUT=180 api POST /api/chat '{"message":"What was today'"'"'s order revenue converted to EUR?"}')"
+  CROSSCHK="$(python3 -c "
 import sys, json
-d = json.load(sys.stdin)
-print(','.join(sorted({i['tool'].split('__')[0] for i in d.get('invocations', [])})))
+raw = sys.stdin.read()
+if not raw.strip():
+    print('|empty response: the request hit the curl timeout or the gateway closed it')
+    raise SystemExit
+try:
+    d = json.loads(raw)
+except Exception as e:
+    print('|unparseable response:', str(e)[:80]); raise SystemExit
+slugs = ','.join(sorted({i['tool'].split('__')[0] for i in d.get('invocations', [])}))
+why = ' '.join((d.get('reply') or '').split())[:240] or '(empty reply)'
+print('%s|%s' % (slugs, why))
 " <<<"$CROSS")"
+  CROSSTOOLS="${CROSSCHK%%|*}"
+  CROSSWHY="${CROSSCHK#*|}"
   if [[ "$CROSSTOOLS" == *woo* && "$CROSSTOOLS" == *fx* ]]; then
     ok "one prompt made the agent use two different upstreams (${CROSSTOOLS})"
   else
-    bad "two-upstream prompt via the agent" "only used: ${CROSSTOOLS:-none}"
+    bad "two-upstream prompt via the agent" "only used: ${CROSSTOOLS:-none} | ${CROSSWHY}"
   fi
 
   # Its calls must be attributable, which is the whole point of the agent

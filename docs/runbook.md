@@ -320,6 +320,33 @@ forces a probe and a refresh immediately.
 separate steps, and ends by stating what it does *not* cover (`exec` and
 `port-forward`).
 
+### An `everything` pod will not become ready
+
+Its startup probe fails with `connection refused` on port 3001 and the
+container log is empty. The two reference upstreams run
+`@modelcontextprotocol/server-everything` through `npx`, which **fetches the
+package from the registry when the container starts**. Without egress the
+download never completes, so nothing ever listens and the probe cycles the pod.
+
+Check egress from the node before looking anywhere else:
+
+```bash
+kubectl -n urumi exec deploy/urumi-platform-gateway -c gateway -- \
+  node -e "fetch('https://registry.npmjs.org/').then(r=>console.log(r.status)).catch(e=>console.log('FAIL',e.cause?.code))"
+```
+
+This matters for repeat runs of `scripts/verify-e2e.sh`, because its pod-kill
+check deletes an `everything-a` pod on purpose. On a good network the pod
+returns within a few seconds. On a bad one it cannot, and the next run's
+"all upstreams Connected" check fails for that reason rather than a gateway
+fault. The suite waits up to 120 s for upstreams to settle before asserting,
+which is past the product's own 90 s worst case, so a failure after that wait
+means the pod is genuinely not coming back.
+
+`fx`, `woo-mcp`, the gateway, Postgres, WordPress and MariaDB all run from
+images with their dependencies already inside, so none of them has this
+property.
+
 ---
 
 ## The bootstrap Job fails

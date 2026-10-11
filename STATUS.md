@@ -77,6 +77,14 @@ clean and the dashboard builds for production.
 - **The reference upstream is fetched with npx at container start**, so its pod
   needs egress on first boot. It is granted only 443, holds no Secret, and its
   environment-dumping and URL-fetching tools are denied by policy.
+- **Two checks need working internet, and fail loudly without it.** The chat
+  agent calls the Anthropic API, and the two `everything` upstreams run the
+  reference MCP server by fetching its package with `npx` at container start.
+  So on a degraded network the chat assertions fail and, if the suite's
+  pod-kill test has just restarted `everything-a`, that pod cannot come back
+  either and the "all upstreams Connected" assertion fails with it. Both are
+  environmental. The gateway, the store, the WooCommerce MCP server, `fx` and
+  every isolation, policy and audit check run entirely offline.
 - **A cancelled tool call keeps running inside woo-mcp.** The gateway aborts its
   own request, but `services/woo-mcp/src/tools/index.ts` reads no AbortSignal,
   so a paginating `list_orders` runs to completion regardless, bounded at
