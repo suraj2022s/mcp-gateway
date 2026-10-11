@@ -1,0 +1,28 @@
+# Keep LF in the working tree on Windows.
+#
+# This is not cosmetic. The bootstrap shell script lives inside a Helm template,
+# so Helm renders whatever bytes are on disk straight into a ConfigMap. If git
+# checks the file out with CRLF, the container runs a script whose shebang line
+# ends in \r and bash fails with a baffling "/bin/bash^M: bad interpreter".
+# The same applies to anything mounted into a container or executed in one.
+
+* text=auto eol=lf
+
+*.sh      text eol=lf
+*.yaml    text eol=lf
+*.yml     text eol=lf
+*.tpl     text eol=lf
+*.php     text eol=lf
+*.ts      text eol=lf
+*.tsx     text eol=lf
+*.json    text eol=lf
+*.md      text eol=lf
+Dockerfile   text eol=lf
+Makefile     text eol=lf
+NOTES.txt    text eol=lf
+
+# Binary, never touched.
+*.png  binary
+*.jpg  binary
+*.zip  binary
+*.phar binary
