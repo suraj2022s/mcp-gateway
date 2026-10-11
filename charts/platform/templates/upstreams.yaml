@@ -1,0 +1,209 @@
+{{- if .Values.fxMcp.enabled }}
+{{/*
+The fx upstream: our own small currency server.
+
+ClusterIP only, no Ingress. It requires a bearer token, which is the point: the
+gateway stores that token encrypted and injects it server-side, so this server
+proves the credential path rather than leaving it untested.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "platform.fx.service" . }}
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+    {{- include "platform.fx.selectorLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ .Values.fxMcp.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "platform.fx.selectorLabels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "platform.fullname" . }}-fx-mcp
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+    {{- include "platform.fx.selectorLabels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "platform.fx.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "platform.labels" . | nindent 8 }}
+        {{- include "platform.fx.selectorLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+        - name: fx-mcp
+          image: "{{ .Values.image.fxMcp.repository }}:{{ .Values.image.fxMcp.tag }}"
+          imagePullPolicy: {{ .Values.image.fxMcp.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: PORT
+              value: {{ .Values.fxMcp.port | quote }}
+            - name: FX_BASE_CURRENCY
+              value: {{ .Values.fxMcp.baseCurrency | quote }}
+            - name: FX_RATES_URL
+              value: {{ .Values.fxMcp.ratesUrl | quote }}
+            - name: FX_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "platform.secretName" . }}
+                  key: fx-api-token
+          ports:
+            - name: http
+              containerPort: {{ .Values.fxMcp.port }}
+              protocol: TCP
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 5
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 2
+            failureThreshold: 20
+          resources:
+            {{- toYaml .Values.fxMcp.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
+
+{{- if .Values.everything.enabled }}
+{{- range .Values.everything.instances }}
+---
+{{/*
+The official MCP reference server, run twice.
+
+Why twice: both instances expose a tool named `echo`, so registering them under
+slugs everything-a and everything-b is a live demonstration that the naming
+scheme keeps identical upstream tool names apart. It also gives a disposable pod
+to kill for the "one upstream dies, the others keep working" test.
+
+Why this server at all: it speaks only the 2025 protocol with sessions, so it
+exercises the gateway's version fallback for real rather than by assertion. It
+also has a long-running-operation tool, which is how the timeout behaviour gets
+demonstrated.
+
+It is run with npx at container start rather than baked into an image. That is a
+deliberate trade: it keeps the repo free of a vendored copy of someone else's
+server, at the cost of needing egress on first start. Its own tools `get-env`
+and `gzip-file-as-resource` are denied by tool policy, and the pod is given no
+Secret and no credential, because a server that dumps its environment should
+never hold one.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "platform.fullname" $ }}-everything-{{ .name }}
+  labels:
+    {{- include "platform.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: everything-{{ .name }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $.Values.everything.port }}
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: {{ include "platform.name" $ }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/component: everything-{{ .name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "platform.fullname" $ }}-everything-{{ .name }}
+  labels:
+    {{- include "platform.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: everything-{{ .name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "platform.name" $ }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/component: everything-{{ .name }}
+  template:
+    metadata:
+      labels:
+        {{- include "platform.labels" $ | nindent 8 }}
+        app.kubernetes.io/component: everything-{{ .name }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+      containers:
+        - name: everything
+          image: "{{ $.Values.image.everything.repository }}:{{ $.Values.image.everything.tag }}"
+          imagePullPolicy: {{ $.Values.image.everything.pullPolicy }}
+          command: ["npx", "-y", "@modelcontextprotocol/server-everything@{{ $.Values.everything.version }}", "streamableHttp"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: PORT
+              value: {{ $.Values.everything.port | quote }}
+            - name: HOME
+              value: /tmp
+            - name: npm_config_cache
+              value: /tmp/.npm
+          ports:
+            - name: http
+              containerPort: {{ $.Values.everything.port }}
+              protocol: TCP
+          # TCP probes: this server exposes no health endpoint of its own, and
+          # an MCP POST would need a protocol handshake the kubelet cannot do.
+          # Reachability is what the probe can honestly assert; the gateway's
+          # own health loop is what judges whether MCP works.
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 20
+            failureThreshold: 5
+          readinessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          startupProbe:
+            tcpSocket: { port: http }
+            # Generous: the first start downloads the package.
+            periodSeconds: 5
+            failureThreshold: 60
+          resources:
+            {{- toYaml $.Values.everything.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}
+{{- end }}

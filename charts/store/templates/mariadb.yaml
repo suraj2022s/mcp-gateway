@@ -50,6 +50,7 @@ metadata:
   name: {{ include "store.fullname" . }}-mariadb
   labels:
     {{- include "store.labels" . | nindent 4 }}
+    {{- include "store.mariadb.selectorLabels" . | nindent 4 }}
 spec:
   replicas: 1
   strategy:

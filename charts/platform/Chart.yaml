@@ -1,0 +1,10 @@
+apiVersion: v2
+name: platform
+description: The team MCP gateway, its database, the dashboard, and the non-store upstream MCP servers
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+# Chart syntax targets Helm 3.12+, so it installs on Helm 3 and Helm 4 alike.
+kubeVersion: ">=1.27.0-0"
+maintainers:
+  - name: Suraj Kumar

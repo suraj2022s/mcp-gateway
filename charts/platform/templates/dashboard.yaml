@@ -1,0 +1,129 @@
+{{- if .Values.dashboard.enabled }}
+{{/*
+The React dashboard, built to static files and served by nginx.
+
+Static rather than a Node server because it has no server-side work to do: every
+dynamic call goes to /api on the gateway, which the Ingress routes separately.
+That keeps this pod tiny and removes it from the security surface entirely.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "platform.fullname" . }}-dashboard-nginx
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      server_name _;
+      root /usr/share/nginx/html;
+      index index.html;
+
+      # Single-page app: unknown paths serve index.html so client-side routing
+      # works on a hard refresh, rather than returning 404.
+      location / {
+        try_files $uri $uri/ /index.html;
+      }
+
+      # Hashed asset filenames are immutable, so they can be cached hard.
+      location /assets/ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+      }
+
+      # index.html must never be cached, or a deploy leaves browsers pointing
+      # at asset filenames that no longer exist.
+      location = /index.html {
+        add_header Cache-Control "no-store";
+      }
+
+      location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+      }
+    }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "platform.dashboard.service" . }}
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+    {{- include "platform.dashboard.selectorLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "platform.dashboard.selectorLabels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "platform.fullname" . }}-dashboard
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+    {{- include "platform.dashboard.selectorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.dashboard.replicas }}
+  selector:
+    matchLabels:
+      {{- include "platform.dashboard.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "platform.labels" . | nindent 8 }}
+        {{- include "platform.dashboard.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/nginx: {{ include "platform.dashboardChecksumInput" . | sha256sum | trunc 16 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+      containers:
+        - name: nginx
+          image: "{{ .Values.image.dashboard.repository }}:{{ .Values.image.dashboard.tag }}"
+          imagePullPolicy: {{ .Values.image.dashboard.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            failureThreshold: 5
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.dashboard.resources | nindent 12 }}
+          volumeMounts:
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d/default.conf
+              subPath: default.conf
+            # nginx needs writable scratch space; the image's own dirs are
+            # elsewhere, so these are mounted rather than making the root
+            # filesystem writable.
+            - name: cache
+              mountPath: /var/cache/nginx
+            - name: run
+              mountPath: /var/run
+      volumes:
+        - name: nginx-conf
+          configMap:
+            name: {{ include "platform.fullname" . }}-dashboard-nginx
+        - name: cache
+          emptyDir: {}
+        - name: run
+          emptyDir: {}
+{{- end }}

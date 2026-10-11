@@ -1,0 +1,58 @@
+# Local overrides for the platform chart: k3d inside WSL, browser on Windows.
+#
+# Differences from values-platform-prod.yaml are deliberately small: host, port,
+# TLS, replicas and sizes. Everything structural lives in the chart.
+
+host: app.localtest.me
+# k3d maps host 8080 to Traefik's 80.
+externalPort: "8080"
+scheme: http
+
+ingress:
+  enabled: true
+  className: traefik
+  tls:
+    enabled: false
+
+networkPolicy:
+  enabled: true
+  ingressNamespace: kube-system
+  storeNamespaces:
+    - store-a
+
+gateway:
+  replicas: 1
+  logLevel: debug
+  # Empty means accept any Host. Safe here because the only route in is through
+  # Traefik, which already matches on the host. Production pins it.
+  allowedHosts: []
+  bootstrapAdminEmail: admin@urumi.local
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 384Mi }
+
+postgres:
+  persistence:
+    size: 2Gi
+    storageClass: ""     # k3d default is local-path; omit the key entirely
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 384Mi }
+
+dashboard:
+  enabled: true
+  replicas: 1
+
+fxMcp:
+  enabled: true
+
+everything:
+  enabled: true
+  instances:
+    - name: a
+    - name: b
+
+llm:
+  baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai"
+  model: "gemini-3.5-flash-lite"
+  maxToolRounds: 6

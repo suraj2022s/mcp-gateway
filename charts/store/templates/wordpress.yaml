@@ -83,6 +83,7 @@ metadata:
   name: {{ include "store.fullname" . }}-wordpress
   labels:
     {{- include "store.labels" . | nindent 4 }}
+    {{- include "store.wordpress.selectorLabels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.wordpress.replicas }}
   strategy:

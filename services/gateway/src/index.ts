@@ -118,6 +118,26 @@ app.post(
 
     req.principal = principal;
 
+    /*
+     * toNodeHandler forwards `req.auth` into the MCP handler as its
+     * pass-through `authInfo`; that is the ONLY channel by which identity
+     * reaches a tool handler. Setting req.principal alone is not enough, and
+     * the failure is quiet rather than loud: the endpoint authenticates
+     * correctly, a bad key still gets 401, and yet every tool call comes back
+     * "not authenticated" with an empty tool list, because the handler sees no
+     * principal.
+     *
+     * expiresAt is set because SDK auth helpers treat a token without one as
+     * invalid.
+     */
+    req.auth = {
+      token: 'api-key',
+      clientId: principal.apiKeyId ?? principal.userId,
+      scopes: [principal.role],
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+      extra: principal,
+    };
+
     // Rate limiting after authentication, so the bucket is keyed on a verified
     // identity rather than a spoofable header.
     const allowance = limiter.take(principal.apiKeyId ?? principal.userId);

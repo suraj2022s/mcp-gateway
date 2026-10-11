@@ -1,0 +1,76 @@
+{{- if .Values.ingress.enabled }}
+{{/*
+One host serves the dashboard and the gateway, split by path:
+
+    /            the React dashboard (static files)
+    /api/*       the dashboard's REST API
+    /mcp         the MCP endpoint external clients connect to
+
+One host matters for usability: a team member pastes ONE URL plus their key into
+Claude Code or Cursor, which is exactly what the brief asks for.
+
+Path ordering is explicit rather than relying on controller behaviour: Traefik
+matches more specific rules first, but writing them longest-first keeps the
+intent obvious to a reader.
+
+A plain Ingress, no Traefik CRDs, so this same manifest works on k3d locally and
+on k3s in production with only the host and TLS differing.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "platform.fullname" . }}
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    {{/*
+      MCP responses can be Server-Sent Events, and a subscriptions/listen stream
+      is long-lived. Buffering or a short read timeout would make tool-list
+      updates appear broken, so the stream must be passed through unbuffered.
+    */}}
+    traefik.ingress.kubernetes.io/router.middlewares: ""
+    {{- with .Values.ingress.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if .Values.ingress.tls.enabled }}
+    cert-manager.io/cluster-issuer: {{ .Values.ingress.tls.clusterIssuer | quote }}
+    {{- end }}
+spec:
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+        - {{ .Values.host | quote }}
+      secretName: {{ include "platform.fullname" . }}-tls
+  {{- end }}
+  rules:
+    - host: {{ .Values.host | quote }}
+      http:
+        paths:
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "platform.gateway.service" . }}
+                port:
+                  number: 8080
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "platform.gateway.service" . }}
+                port:
+                  number: 8080
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "platform.dashboard.service" . }}
+                port:
+                  number: 80
+{{- end }}
+{{/*
+There is intentionally NO Ingress for Postgres, the fx server or the reference
+servers. Their only exposure is a ClusterIP Service, narrowed further by
+NetworkPolicy to the gateway.
+*/}}

@@ -33,6 +33,7 @@ metadata:
   name: {{ include "store.mcp.service" . }}
   labels:
     {{- include "store.labels" . | nindent 4 }}
+    {{- include "store.mcp.selectorLabels" . | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
@@ -49,6 +50,7 @@ metadata:
   name: {{ include "store.fullname" . }}-woo-mcp
   labels:
     {{- include "store.labels" . | nindent 4 }}
+    {{- include "store.mcp.selectorLabels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.mcp.replicas }}
   selector:

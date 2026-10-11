@@ -1,0 +1,187 @@
+{{- include "platform.requireSecrets" . -}}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "platform.secretName" . }}
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+type: Opaque
+stringData:
+  postgres-password: {{ .Values.secrets.postgresPassword | quote }}
+  api-key-pepper: {{ .Values.secrets.apiKeyPepper | quote }}
+  credential-encryption-key: {{ .Values.secrets.credentialEncryptionKey | quote }}
+  bootstrap-admin-password: {{ .Values.secrets.bootstrapAdminPassword | quote }}
+  fx-api-token: {{ .Values.secrets.fxApiToken | quote }}
+  llm-api-key: {{ .Values.secrets.llmApiKey | quote }}
+  database-url: {{ printf "postgresql://%s:%s@%s:5432/%s" .Values.postgres.user .Values.secrets.postgresPassword (include "platform.postgres.service" .) .Values.postgres.database | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "platform.gateway.service" . }}
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+    {{- include "platform.gateway.selectorLabels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    {{- include "platform.gateway.selectorLabels" . | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "platform.fullname" . }}-gateway
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+    {{- include "platform.gateway.selectorLabels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.gateway.replicas }}
+  selector:
+    matchLabels:
+      {{- include "platform.gateway.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "platform.labels" . | nindent 8 }}
+        {{- include "platform.gateway.selectorLabels" . | nindent 8 }}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+      initContainers:
+        # Wait for Postgres before starting, so a fresh install does not
+        # crash-loop while the database initialises. A TCP connect to the
+        # Service is sufficient AND meaningful: a Service only routes to pods
+        # that pass readiness, and Postgres's readiness probe is pg_isready.
+        - name: wait-for-postgres
+          image: "{{ .Values.image.postgres.repository }}:{{ .Values.image.postgres.tag }}"
+          imagePullPolicy: {{ .Values.image.postgres.pullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              host={{ include "platform.postgres.service" . }}
+              until nc -z "$host" 5432 2>/dev/null; do
+                echo "waiting for ${host}:5432"; sleep 2
+              done
+              echo "postgres reachable"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: { cpu: 10m, memory: 24Mi }
+            limits:   { cpu: 100m, memory: 64Mi }
+      containers:
+        - name: gateway
+          image: "{{ .Values.image.gateway.repository }}:{{ .Values.image.gateway.tag }}"
+          imagePullPolicy: {{ .Values.image.gateway.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: PORT
+              value: "8080"
+            - name: LOG_LEVEL
+              value: {{ .Values.gateway.logLevel | quote }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "platform.secretName" . }}
+                  key: database-url
+            - name: API_KEY_PEPPER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "platform.secretName" . }}
+                  key: api-key-pepper
+            - name: CREDENTIAL_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "platform.secretName" . }}
+                  key: credential-encryption-key
+            - name: BOOTSTRAP_ADMIN_EMAIL
+              value: {{ .Values.gateway.bootstrapAdminEmail | quote }}
+            - name: BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "platform.secretName" . }}
+                  key: bootstrap-admin-password
+            - name: LLM_BASE_URL
+              value: {{ .Values.llm.baseUrl | quote }}
+            - name: LLM_MODEL
+              value: {{ .Values.llm.model | quote }}
+            - name: LLM_MAX_TOOL_ROUNDS
+              value: {{ .Values.llm.maxToolRounds | quote }}
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "platform.secretName" . }}
+                  key: llm-api-key
+            - name: UPSTREAM_CONNECT_TIMEOUT_MS
+              value: {{ .Values.gateway.connectTimeoutMs | quote }}
+            - name: UPSTREAM_LIST_TIMEOUT_MS
+              value: {{ .Values.gateway.listTimeoutMs | quote }}
+            - name: UPSTREAM_CALL_TIMEOUT_MS
+              value: {{ .Values.gateway.callTimeoutMs | quote }}
+            - name: HEALTH_INTERVAL_MS
+              value: {{ .Values.gateway.healthIntervalMs | quote }}
+            - name: HEALTH_TIMEOUT_MS
+              value: {{ .Values.gateway.healthTimeoutMs | quote }}
+            - name: UNHEALTHY_THRESHOLD
+              value: {{ .Values.gateway.unhealthyThreshold | quote }}
+            - name: RATE_LIMIT_PER_MINUTE
+              value: {{ .Values.gateway.rateLimitPerMinute | quote }}
+            - name: ALLOWED_HOSTS
+              value: {{ join "," .Values.gateway.allowedHosts | quote }}
+            - name: UPSTREAM_ALLOW_SUFFIXES
+              value: {{ .Values.gateway.upstreamAllowSuffixes | quote }}
+            - name: UPSTREAM_ALLOW_PUBLIC_HTTPS
+              value: {{ .Values.gateway.upstreamAllowPublicHttps | quote }}
+            - name: COOKIE_SECURE
+              value: {{ .Values.ingress.tls.enabled | quote }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          {{/*
+            THE important probe decision in this chart.
+
+            /healthz is process-only and /readyz checks the database. NEITHER
+            looks at upstream health. If readiness followed upstream health,
+            one dead upstream would pull the gateway out of its Service and
+            take down calls to every OTHER server, which is the exact opposite
+            of the behaviour the brief requires.
+          */}}
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 5
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 3
+            failureThreshold: 40
+          resources:
+            {{- toYaml .Values.gateway.resources | nindent 12 }}
+          volumeMounts:
+            # readOnlyRootFilesystem needs a writable /tmp for Node.
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

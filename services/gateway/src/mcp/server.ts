@@ -43,13 +43,19 @@ import { log } from '../log.js';
 import { PolicyEngine } from '../auth/policy.js';
 import { UpstreamManager, describeUpstreamError } from './upstream.js';
 
-/** Identity the HTTP layer attaches to a verified request. */
+/**
+ * Identity the HTTP layer attaches to a verified request.
+ *
+ * The index signature is required because this travels as AuthInfo.extra,
+ * which the SDK types as Record<string, unknown>.
+ */
 export interface GatewayPrincipal {
   userId: string;
   userEmail: string;
   role: Role;
   apiKeyId: string | null;
   actor: 'mcp' | 'chat';
+  [key: string]: unknown;
 }
 
 function principalOf(authInfo: AuthInfo | undefined): GatewayPrincipal | undefined {

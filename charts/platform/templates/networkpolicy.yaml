@@ -1,0 +1,233 @@
+{{- if .Values.networkPolicy.enabled }}
+{{/*
+Default-deny, then the minimum pinholes.
+
+The important asymmetry: the ingress controller may reach the gateway and the
+dashboard, and NOTHING may reach Postgres or the upstream MCP servers except the
+gateway. That is what makes "nothing else talks to the upstream servers
+directly" an enforced property rather than a convention.
+*/}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "platform.fullname" . }}-default-deny
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "platform.fullname" . }}-allow-dns
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+---
+# Public surface: the ingress controller may reach the gateway and dashboard.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "platform.fullname" . }}-public
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values: [gateway, dashboard]
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressNamespace }}
+      ports:
+        - port: 8080
+          protocol: TCP
+        - port: 80
+          protocol: TCP
+    # The gateway talks to ITSELF: the dashboard chat agent connects to the
+    # gateway's own /mcp endpoint as an MCP client. Without this the chat would
+    # fail while every external client worked.
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "platform.gateway.selectorLabels" . | nindent 14 }}
+---
+# Postgres accepts the gateway and nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "platform.fullname" . }}-postgres
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "platform.postgres.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "platform.gateway.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+# The upstream MCP servers in this namespace accept the gateway and nothing
+# else. Note there is no rule admitting the ingress controller: these servers
+# are not reachable from outside the cluster at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "platform.fullname" . }}-upstreams-gateway-only
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          - fx-mcp
+          {{- range .Values.everything.instances }}
+          - everything-{{ .name }}
+          {{- end }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "platform.gateway.selectorLabels" . | nindent 14 }}
+---
+# Gateway egress: its database, the upstreams here, each store's MCP server, and
+# public HTTPS for the LLM and any remote upstream.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "platform.fullname" . }}-gateway-egress
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "platform.gateway.selectorLabels" . | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "platform.postgres.selectorLabels" . | nindent 14 }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    # Upstreams in this namespace, and itself for the chat agent's loopback MCP
+    # client.
+    - to:
+        - podSelector: {}
+    {{- range .Values.networkPolicy.storeNamespaces }}
+    # Each store's MCP server. Scoped per namespace rather than cluster-wide,
+    # so the gateway cannot reach arbitrary pods.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: woo-mcp
+    {{- end }}
+    # Public HTTPS for the LLM provider and any remote upstream an admin adds.
+    # Private ranges are excluded here as well as in the application's SSRF
+    # guard: defence in depth, so a bug in one does not expose the other.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+{{- if .Values.fxMcp.enabled }}
+---
+# The fx server needs outbound HTTPS to fetch live rates. Without this it works,
+# but falls back to its built-in table and says so in every result; granting
+# just 443 makes the live path real while keeping it off the pod network.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "platform.fullname" . }}-fx-egress
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "platform.fx.selectorLabels" . | nindent 6 }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+{{- end }}
+---
+{{- if .Values.everything.enabled }}
+# The reference server needs egress on first start to fetch its package, and
+# DNS. It gets NO other egress: it has a tool that returns every environment
+# variable and another that fetches arbitrary URLs, so it is kept as isolated
+# as its purpose allows.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "platform.fullname" . }}-everything-egress
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: In
+        values:
+          {{- range .Values.everything.instances }}
+          - everything-{{ .name }}
+          {{- end }}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+{{- end }}
+{{- end }}

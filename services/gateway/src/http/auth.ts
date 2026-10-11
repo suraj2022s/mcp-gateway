@@ -20,6 +20,7 @@
  */
 
 import type { Request, Response, NextFunction } from 'express';
+import type { AuthInfo } from '@modelcontextprotocol/server';
 import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { bearerFromHeader, hashApiKey, hashesEqual, keyLookupPrefix, KEY_PREFIX } from '../auth/keys.js';
@@ -31,7 +32,14 @@ export const SESSION_COOKIE = 'urumi_session';
 
 declare module 'express-serve-static-core' {
   interface Request {
+    /** Our own resolved identity, used by the REST API. */
     principal?: GatewayPrincipal;
+    /**
+     * What the MCP SDK reads. `toNodeHandler` forwards this into the handler as
+     * its pass-through `authInfo`, and it is the only channel by which identity
+     * reaches a tool handler.
+     */
+    auth?: AuthInfo;
   }
 }
 

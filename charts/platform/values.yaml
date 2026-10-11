@@ -1,0 +1,153 @@
+# Defaults for the `platform` chart: gateway, Postgres, dashboard, and the
+# upstream MCP servers that are not part of a store.
+#
+# Deliberately a SEPARATE chart from `store`, not an umbrella parent. The
+# multi-store bonus installs `store` once per store into its own namespace, so
+# that chart has to stand alone; making it a subchart here would fight that.
+
+host: app.localtest.me
+# Browser-visible port. 8080 locally because k3d maps 8080 to Traefik's 80;
+# empty in production where Traefik owns 80 and 443 directly.
+externalPort: "8080"
+scheme: http
+
+image:
+  gateway:
+    repository: urumi/gateway
+    tag: "dev"
+    pullPolicy: IfNotPresent
+  dashboard:
+    repository: urumi/dashboard
+    tag: "dev"
+    pullPolicy: IfNotPresent
+  fxMcp:
+    repository: urumi/fx-mcp
+    tag: "dev"
+    pullPolicy: IfNotPresent
+  postgres:
+    repository: postgres
+    tag: "18.1-alpine"
+    pullPolicy: IfNotPresent
+  # The official MCP reference server, used as the third upstream. It speaks
+  # only the 2025 protocol, which is exactly why it is useful: it proves the
+  # gateway's version fallback rather than merely claiming it.
+  everything:
+    repository: node
+    tag: "22.19-alpine"
+    pullPolicy: IfNotPresent
+
+gateway:
+  replicas: 1
+  logLevel: info
+  # Upstream timeouts. The gateway MUST impose these: Claude Code's own
+  # per-tool timeout defaults to roughly 28 hours, so a hung upstream would
+  # otherwise hang the agent indefinitely.
+  connectTimeoutMs: 3000
+  listTimeoutMs: 5000
+  callTimeoutMs: 30000
+  # Health loop. 30s/10s/3 matches the defaults mature aggregators converged on.
+  healthIntervalMs: 30000
+  healthTimeoutMs: 10000
+  unhealthyThreshold: 3
+  rateLimitPerMinute: 120
+  # Hosts accepted in the Host header, to blunt DNS rebinding. Empty means
+  # accept anything, which is only safe behind an ingress that pins the host.
+  allowedHosts: []
+  # Where an admin-registered upstream URL may point. An allowlist, because our
+  # own upstreams are private cluster addresses and a blanket private-IP block
+  # would forbid the product's main use case.
+  upstreamAllowSuffixes: ".svc.cluster.local,.svc"
+  upstreamAllowPublicHttps: true
+  bootstrapAdminEmail: admin@urumi.local
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 384Mi }
+
+dashboard:
+  # Can be switched off to bring the gateway up before the UI exists.
+  enabled: true
+  replicas: 1
+  resources:
+    requests: { cpu: 10m, memory: 24Mi }
+    limits:   { cpu: 100m, memory: 96Mi }
+
+postgres:
+  database: urumi
+  user: urumi
+  persistence:
+    size: 2Gi
+    # Omitted entirely when empty; a rendered `storageClassName: null` can be
+    # rewritten by the default-class admission plugin and then rejected as an
+    # immutable-field change on a later upgrade.
+    storageClass: ""
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { cpu: 500m, memory: 384Mi }
+
+# The chat agent's model. Provider-agnostic: anything speaking the OpenAI
+# chat-completions shape works, so switching provider is a values change.
+llm:
+  baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai"
+  model: "gemini-3.5-flash-lite"
+  maxToolRounds: 6
+
+# ---------------------------------------------------------------- upstreams
+
+fxMcp:
+  enabled: true
+  port: 3000
+  baseCurrency: INR
+  ratesUrl: "https://api.frankfurter.dev/v1/latest"
+  resources:
+    requests: { cpu: 25m, memory: 48Mi }
+    limits:   { cpu: 200m, memory: 128Mi }
+
+# Two instances of the reference server, deliberately.
+#
+# Registering the SAME server twice under two slugs is the cleanest possible
+# demonstration of the collision scheme: both expose a tool called `echo`, and
+# the gateway surfaces them as everything-a__echo and everything-b__echo with no
+# ambiguity. It also gives a second pod to kill for the resilience test.
+everything:
+  enabled: true
+  port: 3001
+  version: "2026.8.31"
+  instances:
+    - name: a
+    - name: b
+  resources:
+    requests: { cpu: 25m, memory: 64Mi }
+    limits:   { cpu: 200m, memory: 192Mi }
+
+ingress:
+  enabled: true
+  className: traefik
+  annotations: {}
+  tls:
+    enabled: false
+    clusterIssuer: letsencrypt-prod
+
+networkPolicy:
+  enabled: true
+  ingressNamespace: kube-system
+  # Store namespaces the gateway is allowed to reach. The gateway needs egress
+  # to each store's MCP server; the store chart separately restricts who may
+  # reach it.
+  storeNamespaces:
+    - store-a
+
+# Secrets, generated once by `make bootstrap` into deploy/values-secrets.yaml.
+# See charts/store/values.yaml for why the lookup+randAlphaNum pattern is
+# avoided.
+secrets:
+  postgresPassword: ""
+  # Pepper for API-key HMAC. Rotating it invalidates every issued key.
+  apiKeyPepper: ""
+  # base64 of exactly 32 bytes, for AES-256-GCM over upstream credentials.
+  credentialEncryptionKey: ""
+  bootstrapAdminPassword: ""
+  # Bearer token the fx upstream requires and the gateway stores encrypted.
+  fxApiToken: ""
+  # Optional: without it the dashboard chat reports that no model is configured
+  # rather than failing obscurely.
+  llmApiKey: ""
