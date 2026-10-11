@@ -1,0 +1,122 @@
+# Production overrides for the `platform` chart: k3s on a VPS.
+#
+# As with values-prod.yaml, the differences from values-platform-local.yaml are
+# only hosts, TLS, replicas, sizes, log level, the image registry, the Host
+# allowlist and cookie security.
+#
+#   helm upgrade --install urumi charts/platform -n urumi --create-namespace \
+#     -f deploy/values-platform-prod.yaml -f deploy/values-secrets.yaml \
+#     --set host=app.example.com
+
+host: app.example.com
+# Empty in production: ServiceLB binds Traefik to host 443 directly.
+externalPort: ""
+scheme: https
+
+ingress:
+  enabled: true
+  className: traefik
+  tls:
+    enabled: true
+    clusterIssuer: letsencrypt-prod
+
+networkPolicy:
+  enabled: true
+  ingressNamespace: kube-system
+  # Every store namespace the gateway may reach. Add one line per store.
+  storeNamespaces:
+    - store-a
+
+image:
+  gateway:
+    repository: ghcr.io/OWNER/urumi-gateway
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  dashboard:
+    repository: ghcr.io/OWNER/urumi-dashboard
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  fxMcp:
+    repository: ghcr.io/OWNER/urumi-fx-mcp
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+
+gateway:
+  # Two replicas, which is a real test rather than a cosmetic one: the MCP
+  # endpoint is stateless per request, so any replica can serve any request with
+  # no sticky sessions. The known limit is documented rather than hidden — a
+  # 2026-era client holding a subscriptions/listen stream is only notified by
+  # the replica holding that stream, because the event bus is in-process. Tool
+  # calls and listing are unaffected, and a disabled tool is still refused at
+  # call time, so the failure mode is a stale list rather than a wrong answer.
+  replicas: 2
+  logLevel: info
+  # Pinned in production, unlike local. The MCP spec asks servers to validate
+  # Host to blunt DNS rebinding from a browser on a user's machine; locally this
+  # is empty because Traefik already matches on the host and there is no real
+  # origin to protect.
+  allowedHosts:
+    - app.example.com
+  bootstrapAdminEmail: admin@example.com
+  connectTimeoutMs: 3000
+  listTimeoutMs: 5000
+  callTimeoutMs: 30000
+  healthIntervalMs: 30000
+  healthTimeoutMs: 10000
+  unhealthyThreshold: 3
+  # Per replica, so the effective cluster-wide limit is this times `replicas`.
+  # Stated plainly here rather than pretending it is global.
+  rateLimitPerMinute: 120
+  # Only in-cluster services and public HTTPS. An admin pasting a private
+  # address or a cloud metadata endpoint is refused.
+  upstreamAllowSuffixes: ".svc.cluster.local,.svc"
+  upstreamAllowPublicHttps: true
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: "1",  memory: 512Mi }
+
+dashboard:
+  enabled: true
+  replicas: 2
+  resources:
+    requests: { cpu: 10m,  memory: 32Mi }
+    limits:   { cpu: 200m, memory: 128Mi }
+
+postgres:
+  persistence:
+    size: 10Gi
+    storageClass: ""
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: "2",  memory: 1Gi }
+
+llm:
+  # Inferred from the model name when empty.
+  provider: ""
+  model: "claude-opus-5-5"
+  baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai"
+  maxToolRounds: 6
+
+fxMcp:
+  enabled: true
+  port: 3000
+  baseCurrency: INR
+  ratesUrl: "https://api.frankfurter.dev/v1/latest"
+  resources:
+    requests: { cpu: 50m,  memory: 64Mi }
+    limits:   { cpu: 300m, memory: 192Mi }
+
+# The reference server exists to demonstrate protocol fallback and the collision
+# scheme. Keep it in a demo environment; turn it off in a real one, since it has
+# a tool that returns every environment variable and another that fetches
+# arbitrary URLs.
+everything:
+  enabled: true
+  port: 3001
+  version: "2026.8.31"
+  instances:
+    - name: a
+    - name: b
+  resources:
+    requests: { cpu: 50m,  memory: 96Mi }
+    limits:   { cpu: 300m, memory: 256Mi }

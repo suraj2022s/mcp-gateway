@@ -1,0 +1,113 @@
+# Production overrides for the `store` chart: k3s on a VPS.
+#
+# Compare this against values-local.yaml. The differences are deliberately
+# confined to hosts, TLS, sizes, and the WordPress environment type. Nothing
+# structural changes, which is the whole point of the requirement that the same
+# charts deploy to both.
+#
+# Install with:
+#   helm upgrade --install store-a charts/store -n store-a --create-namespace \
+#     -f deploy/values-prod.yaml -f deploy/values-secrets.yaml \
+#     --set store.host=shop.example.com
+
+store:
+  # Override on the command line per store, or set it here for a single store.
+  # With no DNS of your own, a wildcard service works and needs no setup:
+  #   shop.<dashed-ip>.sslip.io   e.g. shop.203-0-113-7.sslip.io
+  host: shop.example.com
+  # EMPTY in production, unlike local. k3s's ServiceLB binds Traefik directly to
+  # host ports 80 and 443, so there is no port in the browser-visible URL. Leave
+  # a value here and WordPress will store it in WP_HOME and then redirect every
+  # request to a port that is not listening.
+  externalPort: ""
+  scheme: https
+  timezone: Asia/Kolkata
+
+ingress:
+  enabled: true
+  className: traefik
+  tls:
+    enabled: true
+    clusterIssuer: letsencrypt-prod
+
+networkPolicy:
+  enabled: true
+  gatewayNamespace: urumi
+  ingressNamespace: kube-system
+
+image:
+  wordpress:
+    # Production pulls from a registry rather than relying on a locally built
+    # image, because `k3d image import` has no equivalent on a real cluster.
+    # Prefer a digest over a tag: a tag can be moved, a digest cannot, so this
+    # is what makes a rollback actually return to the same bytes.
+    repository: ghcr.io/OWNER/urumi-wordpress
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  wooMcp:
+    repository: ghcr.io/OWNER/woo-mcp
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+
+mariadb:
+  persistence:
+    size: 20Gi
+    # k3s ships the same local-path provisioner as k3d, so this is unchanged.
+    # On a managed cluster, set it to that provider's class.
+    storageClass: ""
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: "2",  memory: 1536Mi }
+
+wordpress:
+  replicas: 1
+  persistence:
+    # wp-content only: uploads, plugins and themes. Core comes from the image.
+    size: 20Gi
+    storageClass: ""
+  php:
+    memoryLimit: 512M
+    uploadMaxFilesize: 128M
+    postMaxSize: 128M
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { cpu: "2",  memory: 1Gi }
+
+mcp:
+  enabled: true
+  replicas: 2
+  logLevel: info
+  # Still true in production. WooCommerce only attempts Basic auth when it
+  # believes the request is HTTPS, and in-cluster traffic to the WordPress
+  # Service is plain HTTP regardless of the TLS terminating at Traefik. The
+  # alternative, OAuth 1.0a, cannot work at all here because WooCommerce builds
+  # its signature base string from the site's stored home URL rather than the
+  # request, so a caller using the cluster Service name signs a different URL.
+  # See docs/system-design.md and docs/threat-model.md.
+  allowAppPasswordsOverHttp: true
+  resources:
+    requests: { cpu: 50m,  memory: 96Mi }
+    limits:   { cpu: 500m, memory: 256Mi }
+
+bootstrap:
+  enabled: true
+  phpMemoryLimit: 512M
+  resources:
+    requests: { cpu: 250m, memory: 256Mi }
+    limits:   { cpu: "1",  memory: 1Gi }
+
+# Guardrails are ON in production. Each store namespace gets a ceiling so one
+# store cannot starve the node.
+#
+# Careful: once a compute ResourceQuota is active, any pod WITHOUT explicit
+# requests and limits is rejected at creation, including Helm hook Jobs. Every
+# workload in this chart sets both, which is why enabling this does not break
+# the install — but a workload added later must set them too.
+resourceQuota:
+  enabled: true
+  requestsCpu: "3"
+  requestsMemory: 2Gi
+  limitsCpu: "6"
+  limitsMemory: 4Gi
+limitRange:
+  enabled: true

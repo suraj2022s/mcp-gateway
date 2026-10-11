@@ -1,0 +1,60 @@
+# Let's Encrypt issuers for the VPS.
+#
+# Apply AFTER cert-manager is installed and its pods are ready:
+#   kubectl apply -f deploy/cert-manager-issuer.yaml
+#
+# Then set `ingress.tls.enabled: true` in the production values and the charts
+# add the cert-manager annotation themselves.
+#
+# THREE TRAPS, all of which produce a certificate that never issues:
+#
+#  1. `ingressClassName` belongs in the SOLVER spec, as below. A widely copied
+#     k3s example puts it in `solvers[].http01.ingress.class`, which is the
+#     deprecated field, or in an annotation, which is not read at all. The
+#     symptom is a Challenge that stays pending with no useful event.
+#
+#  2. An HTTP-to-HTTPS redirect middleware attached to the same Ingress blocks
+#     the challenge, because the ACME server fetches the token over plain HTTP
+#     and gets a 308 instead. Neither chart adds such a middleware; if you add
+#     one, exclude /.well-known/acme-challenge.
+#
+#  3. Rate limits are per registered domain and are low. Prove the whole flow
+#     with the staging issuer first; its certificate is untrusted by browsers,
+#     which is expected and is the point.
+#
+# Debug with:
+#   kubectl describe clusterissuer letsencrypt-staging
+#   kubectl -n <ns> describe certificate
+#   kubectl -n <ns> describe challenge     # the actual reason lives here
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-staging
+spec:
+  acme:
+    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    # Replace. Let's Encrypt sends expiry warnings here.
+    email: admin@example.com
+    privateKeySecretRef:
+      name: letsencrypt-staging-account-key
+    solvers:
+      - http01:
+          ingress:
+            # Correct field. Not `class:`, and not an annotation.
+            ingressClassName: traefik
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-prod
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    email: admin@example.com
+    privateKeySecretRef:
+      name: letsencrypt-prod-account-key
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: traefik
