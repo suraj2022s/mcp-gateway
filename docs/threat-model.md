@@ -103,10 +103,17 @@ separate steps, including that the gateway itself still connects.
   in `urumi` can call it directly and bypass policy and audit. The platform
   chart's equivalent rule is tighter: `-upstreams-gateway-only` selects the
   gateway pod.
-- `GET /api/servers` is not admin-only. A member sees every registered
-  upstream's URL, its credential hint and the full catalogue including tools
-  policy denies them. Calling those tools still fails, but the disclosure is
-  real and unintended.
+- `GET /api/servers` returned the full record to every authenticated caller,
+  so a member could read every upstream URL, every credential hint and the
+  complete unfiltered catalogue including tools policy denies them. Calling
+  those tools always failed, but the disclosure was real and unintended.
+  **Fixed.** A member now receives a reduced record with no `url`, no
+  `credential`, no `statusReason` and no definition-diff data, and their tool
+  list is filtered through the same policy engine that filters `tools/list`
+  rather than a second code path. Asserted live: "a member cannot read upstream
+  URLs, credential state or the unfiltered catalogue" in `scripts/verify-e2e.sh`
+  checks both the absent fields and that no cluster DNS name appears anywhere in
+  the payload.
 
 ---
 
@@ -161,10 +168,17 @@ path must be a refusal, never a degraded identity.
 **Proof.** The 401s are asserted live — "/api and /mcp on the same host reach
 the gateway and refuse anonymous callers (401, 401)" and "a revoked key is
 rejected with 401 on its very next call" in `scripts/verify-e2e.sh` — and the fx
-token is asserted absent from API responses. **The header stripping itself has
-no test.** It is five lines in `buildFetch`, and it is the most obvious hole in
-the suite: an upstream stub that echoes back the headers it received would close
-it.
+token is asserted absent from API responses.
+
+The header stripping itself had no test, which was the most obvious hole in the
+suite: an untested assertion about a security control is just a comment.
+`services/gateway/test/upstream-headers.test.ts` now closes it by standing up a
+real HTTP server in place of an upstream and inspecting the headers that
+actually arrived. It asserts that no `Authorization` or `proxy-authorization`
+header reaches an upstream when none is configured, that the upstream's own
+credential is injected as a bearer token or verbatim in a custom header, that a
+disallowed URL never leaves the process, and that `169.254.169.254` is refused
+by address even with public destinations enabled.
 
 **Residual.**
 
@@ -244,12 +258,43 @@ ANSI escapes and control characters", "overlong descriptions are truncated".
   `replaceCatalog` inserts new rows with `approved = TRUE`, so a newly
   registered server's tools are live immediately. What the mechanism catches is
   a *change*. A server that is malicious on day one is approved by default.
-- **No diff is shown.** `previous_sha256` is stored but never returned by the
-  API, and the dashboard renders only the new description plus a warning. So
-  "the admin reads the diff" is not something the product currently lets them
-  do: re-approval is one click on text they have no baseline for.
+  This is trust-on-first-use, and it is a deliberate tradeoff rather than an
+  oversight: requiring approval before a newly registered server's tools appear
+  would mean an admin registers a server and nothing happens until they approve
+  each tool, which is a worse product for a marginal gain against a threat the
+  admin already controls. It is stated here so nobody mistakes the control for
+  more than it is.
+- **A diff is now shown.** `previous_sha256` was stored but never returned by
+  any API, so the dashboard rendered a warning and an Approve button over text
+  with no baseline: the hash proved something changed and showed nobody what.
+  The schema now also keeps `previous_description`, the admin view returns both,
+  and `services/dashboard/src/views/Servers.tsx` renders the previously approved
+  text above the new text. A description is precisely the field an attacker
+  rewrites to steer a model, so it is the one worth showing. What this still
+  does not do is diff the input schema or the annotations; only the description
+  is displayed.
 - A semantically malicious but structurally stable description is not detected
   at all. The hash answers "did this change", nothing more.
+- **Two hazardous tools are denied outright, for every role.** The reference
+  server exposes `get-env`, which returns every environment variable in its
+  process, and `gzip-file-as-resource`, which fetches an arbitrary URL. Neither
+  is denied because that server is untrustworthy; they are denied because
+  putting either in a model's context alongside real order data is the
+  lethal-trifecta shape in one request. `ALWAYS_DENIED_TOOL_NAMES` in
+  `services/gateway/src/auth/policy.ts` lists them and `denyHazardousTools()`
+  applies the rules at boot and again whenever a catalog refresh discovers them,
+  since an upstream can be registered long after seeding.
+
+  Worth recording how this was found: a chart comment asserted these "are denied
+  by tool policy" while nothing in the repository created any such rule. A
+  documented control that is not implemented is worse than an absent one,
+  because it stops anyone from looking. Asserted live now: "an
+  environment-dumping tool is refused for every role, not merely hidden" in
+  `scripts/verify-e2e.sh`.
+
+  The list is static, which is the obvious limitation. A newly added upstream
+  with an equally dangerous tool under a different name is not covered until
+  someone adds it here or writes a policy rule.
 - Stripping control characters does not remove natural-language instructions,
   which are the actual payload. Unicode homoglyphs and bidirectional overrides
   are not stripped either; only ANSI/CSI and C0 controls are.
@@ -336,8 +381,10 @@ that arguments are stored as a digest.
   budget.
 - There is no concurrency cap per user. Slow calls held open occupy an upstream
   connection and a Postgres connection from a pool of ten.
-- `GET /api/servers` discloses the whole catalogue and every credential hint to
-  any authenticated member (section 1).
+- A member can see each server's name, slug, status and protocol era, which
+  they need in order to make sense of the tools they can call. The upstream URL,
+  the credential state and the tools they are denied are no longer among them
+  (section 1).
 - Roles are two, and policy is per role. Two members cannot be given different
   tool sets.
 - A key is a bearer token. Anything that reads it — shell history, a committed
@@ -491,7 +538,10 @@ Every row can be checked. "no test" means exactly that. Paths under
 | Dashboard passwords with scrypt, N=2^17 | `src/auth/password.ts` | no test |
 | Upstream credentials AES-256-GCM at rest | `src/crypto/secretbox.ts` | `test/security.test.ts`: round-trip, fresh nonce, wrong key, tampered ciphertext |
 | Credential write-only through the API | `src/crypto/secretbox.ts`, `src/http/api.ts` | `test/security.test.ts`: "describeSecret never returns the secret itself"; `verify-e2e.sh`: credentials never returned |
-| Client `Authorization` stripped upstream; redirects refused | `src/mcp/upstream.ts` (`buildFetch`) | **no test** — code read only |
+| Client `Authorization` stripped upstream; redirects refused | `src/mcp/upstream.ts` (`buildFetch`) | `test/upstream-headers.test.ts` — a real stub upstream records the headers that arrived |
+| Hazardous tools (`get-env`, `gzip-file-as-resource`) denied for every role | `src/auth/policy.ts` (`ALWAYS_DENIED_TOOL_NAMES`), `src/index.ts` (`denyHazardousTools`) | `verify-e2e.sh`: "an environment-dumping tool is refused for every role" |
+| Member cannot read upstream URLs, credential state or denied tools | `src/http/api.ts` (`GET /api/servers`) | `verify-e2e.sh`: "a member cannot read upstream URLs, credential state or the unfiltered catalogue" |
+| Changed tool definition shows a before/after for review | `src/db/schema.sql` (`previous_description`), `src/views/Servers.tsx` | **no automated test** — exercised by hand |
 | SSRF allowlist, fails closed on DNS failure | `src/mcp/ssrf.ts` | `test/security.test.ts`: 12 cases, incl. the metadata address over both schemes, loopback, a private literal, non-HTTP schemes, URL credentials, an unresolvable name |
 | SSRF checked on every outbound connection | `src/mcp/upstream.ts`, `src/http/api.ts` | **no test** for the placement; the guard itself is tested |
 | Policy enforced on `tools/call` as well as `tools/list` | `src/auth/policy.ts`, `src/mcp/server.ts` | `test/security.test.ts`: precedence and deny-wins cases; `verify-e2e.sh`: "refused … on the CALL and not merely hidden from the list" |
