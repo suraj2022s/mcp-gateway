@@ -27,11 +27,21 @@ pass/fail table. The current result is **28 passed, 0 failed**.
 | Chat agent, acting as the logged-in user | [services/gateway/src/agent/](services/gateway/src/agent/) | working |
 | Two further upstreams, so three in total | [services/fx-mcp/](services/fx-mcp/), [charts/platform/](charts/platform/) | working |
 
-Honest status, including what is **not** done, is in [STATUS.md](STATUS.md).
+### The documents
 
-Design documents: [system design and tradeoffs](docs/system-design.md),
-[MCP internals](docs/mcp-internals.md), [threat model](docs/threat-model.md),
-[production and VPS](docs/production.md).
+Start with whichever matches what you want to check.
+
+| Document | What it is for |
+| --- | --- |
+| [requirement traceability](docs/traceability.md) | Every requirement in the brief, mapped to the code that implements it and the command that proves it. Start here to grade against the brief. |
+| [system design and tradeoffs](docs/system-design.md) | The architecture, and what was given up for what. |
+| [MCP internals](docs/mcp-internals.md) | One tool call traced end to end through both protocol eras, plus the five places writing it found the code and the prose disagreeing. |
+| [threat model](docs/threat-model.md) | Trust boundaries, the controls on each, and what is deliberately out of scope. |
+| [runbook](docs/runbook.md) | Operating it: what breaks, how it looks when it breaks, and what to do. |
+| [production and VPS](docs/production.md) | The same charts on a k3s VPS, with TLS. |
+| [demo script](docs/demo-script.md) | The walkthrough, in order, with the commands. |
+
+[STATUS.md](STATUS.md) is the honest status, including what is **not** done.
 
 ---
 
@@ -258,7 +268,8 @@ services/dashboard/    React dashboard
 services/wordpress/    WordPress + WP-CLI + pinned WooCommerce, one image
 deploy/                values files, k3d cluster config
 scripts/               verify-e2e.sh, checkout-cod.sh, build-images.sh, vps-install.sh
-docs/                  system design, MCP internals, threat model, production
+docs/                  traceability, system design, MCP internals, threat
+                       model, runbook, production, demo script
 ```
 
 ---
