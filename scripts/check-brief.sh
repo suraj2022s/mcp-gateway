@@ -26,7 +26,11 @@
 #   make check-brief
 #   bash scripts/check-brief.sh
 export PATH="$HOME/.local/bin:$PATH"
-cd /mnt/d/urimi || exit 1
+# Derive the repository root from this script's own location, so it works from
+# any checkout and any working directory. The other scripts here use the same
+# pattern; an absolute path would only ever be right on one machine.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || exit 1
 
 PASS=0; FAIL=0
 ok()  { PASS=$((PASS+1)); printf '  [x] %s\n' "$1"; }

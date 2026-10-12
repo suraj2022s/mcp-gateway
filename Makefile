@@ -165,7 +165,8 @@ fix-mtu: ## Repair cluster egress on a low-MTU network (hotspot, VPN); needs roo
 	bash scripts/fix-low-mtu-network.sh --probe-only
 	@echo
 	@echo "To apply, re-run as root:"
-	@echo "  wsl -d Ubuntu -u root -- bash /mnt/d/urimi/scripts/fix-low-mtu-network.sh"
+	@echo "  sudo bash scripts/fix-low-mtu-network.sh        # Linux"
+	@echo "  wsl -d Ubuntu -u root -- bash \$$(wslpath -a scripts/fix-low-mtu-network.sh)   # Windows + WSL"
 
 .PHONY: netpol-proof
 netpol-proof: ## Show the MCP server is unreachable except from the gateway namespace

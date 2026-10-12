@@ -377,7 +377,11 @@ make fix-mtu          # probes the real path MTU and prints what it would change
 Apply it as root inside WSL, because it changes interfaces and iptables:
 
 ```bash
-wsl -d Ubuntu -u root -- bash /mnt/d/urimi/scripts/fix-low-mtu-network.sh
+# Linux
+sudo bash scripts/fix-low-mtu-network.sh
+
+# Windows with WSL, from the repository root
+wsl -d Ubuntu -u root -- bash "$(wslpath -a scripts/fix-low-mtu-network.sh)"
 ```
 
 The script lowers the MTU on the WSL uplink, the Docker bridges and the k3d

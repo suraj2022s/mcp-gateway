@@ -41,8 +41,9 @@
 #   scripts/fix-low-mtu-network.sh --probe-only # measure and report, change nothing
 #   CLUSTER=urumi scripts/fix-low-mtu-network.sh
 #
-# Must run as root inside WSL, because it changes interfaces and iptables:
-#   wsl -d Ubuntu -u root -- bash /mnt/d/urimi/scripts/fix-low-mtu-network.sh
+# Must run as root, because it changes interface MTUs and iptables:
+#   sudo bash scripts/fix-low-mtu-network.sh                       # Linux
+#   wsl -d Ubuntu -u root -- bash /path/to/repo/scripts/fix-low-mtu-network.sh   # Windows
 
 set -uo pipefail
 
