@@ -29,6 +29,7 @@ import { createApiRouter } from './http/api.js';
 import { StoreProvisioner } from './stores/provisioner.js';
 import { authenticateMcpRequest, requireAllowedHost, requireAnyAuth } from './http/auth.js';
 import { RateLimiter, rateLimit } from './http/ratelimit.js';
+import { createMetricsHandler } from './http/metrics.js';
 import { hashPassword } from './auth/password.js';
 import { ChatAgent, type ChatMessage } from './agent/chat.js';
 
@@ -277,6 +278,20 @@ function setShuttingDownProbe(fn: () => boolean): void {
 function isShuttingDown(): boolean {
   return shuttingDownProbe();
 }
+
+/*
+ * Prometheus metrics.
+ *
+ * Unauthenticated on purpose, and safe to be: it exposes counts, latencies and
+ * upstream status, never arguments, customer data or tool results. No Ingress
+ * routes to it, so it is reachable only from inside the cluster. A deployment
+ * that scrapes across a trust boundary should put that boundary in front.
+ *
+ * Deliberately NOT rate limited: a limiter keyed on API keys does not apply to
+ * an anonymous scrape, and a scraper being throttled into gaps is worse than the
+ * load of one indexed query every few seconds.
+ */
+app.get('/metrics', createMetricsHandler(db));
 
 app.get('/readyz', async (_req, res) => {
   // Draining: answer 503 so the endpoint is removed, while the server keeps

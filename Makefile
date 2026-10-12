@@ -158,6 +158,10 @@ test: ## Run every unit test and typecheck all four services (needs Node 22 on t
 	cd services/fx-mcp   && npx tsc --noEmit
 	cd services/dashboard && npx tsc --noEmit
 
+.PHONY: verify-multi-replica
+verify-multi-replica: ## Run the gateway on 2 replicas and prove sessions, keys and calls all work
+	bash scripts/verify-multi-replica.sh
+
 .PHONY: check-fresh-clone
 check-fresh-clone: ## Clone the committed tree into a scrubbed environment and check it works
 	bash scripts/check-fresh-clone.sh

@@ -303,7 +303,8 @@ Not covered: nothing here runs on more than one node's worth of stores, and the
 cluster is soft multi-tenancy. Two stores are isolated from each other at the
 network and namespace level, but they share an API server and a kernel.
 
-**1. Production-like VPS deployment.** The same two charts, driven by
+**1. Production-like VPS deployment.** Prepared and render-verified, not run on a
+real server. The same two charts, driven by
 [deploy/values-prod.yaml](deploy/values-prod.yaml) and
 [deploy/values-platform-prod.yaml](deploy/values-platform-prod.yaml), with
 [scripts/vps-install.sh](scripts/vps-install.sh) to install k3s and
@@ -351,20 +352,47 @@ the store and the platform, with the caveat that a rollback restores manifests
 and not data, are in [docs/demo-script.md](docs/demo-script.md) section 11 and
 [docs/production.md](docs/production.md).
 
+**7. Scaling.** Both halves of the brief's wording.
+
+Per-key rate limiting is implemented and configurable
+(`gateway.rateLimitPerMinute`). And "run more than one gateway replica and show
+that MCP sessions and upstream connections still work" is now shown rather than
+argued: `make verify-multi-replica` scales to two replicas and checks, through
+the Service so requests land on either, that a dashboard session minted by one
+replica is accepted by the other, that an API key minted through one
+authenticates MCP on either, that both serve one shared catalogue, that two
+simultaneous boots neither duplicate seeded rows nor race the schema migration,
+that a tool call succeeds whichever replica receives it, that two independent
+health loops do not corrupt upstream status, and that calls from both land in one
+audit log. Nine assertions, then it scales back to one.
+
+This repository previously claimed replica-safety in three places as an argument
+from where the state lives. Running it is what turned that into evidence.
+
+**8. Observability.** `GET /metrics` on the gateway, in Prometheus text format,
+with exactly what the brief names: tool calls by server and outcome, a latency
+histogram per server, upstream up/down with its status, consecutive health-probe
+failures, and catalogue size per server.
+
+Two decisions worth the review. The numbers are read from `audit_log` rather than
+counted in memory, because every tool call already writes a row there with its
+duration and outcome: in-memory counters would be a second, less reliable copy
+that resets on restart and differs per replica, so a scrape landing on one
+replica would miss the other's traffic. And it is hand-rolled rather than using
+`prom-client`, because three metrics with two labels is less code than the
+dependency's own configuration. Both trades reverse at a larger scale, and the
+comments say so.
+
+The other half of observability was already there: every upstream carries a
+`status_reason` the dashboard shows, and errors are classified by code and status
+rather than by `instanceof`, which is what makes a failure legible rather than
+generic.
+
 ### Partly done
 
-**7. Scaling.** Per-key rate limiting is implemented and configurable
-(`gateway.rateLimitPerMinute`). The gateway's replica count is a values field and
-the design is replica-safe, since the negotiated protocol era and the tool
-catalog live in Postgres rather than in process memory. But only one replica is
-ever run, and **multiple replicas are not demonstrated**, so the claim is
-untested.
-
-**8. Observability.** Failures are classified rather than generic: every upstream
-carries a `status_reason` that the dashboard shows, errors are classified by code
-and status rather than by `instanceof`, and the audit log records duration and
-outcome per call. There is **no metrics endpoint**, so there is nothing to scrape
-for tool-call rate, error rate or latency percentiles.
+**1. Production-like VPS deployment** is the one item that is prepared but not
+demonstrated, because it needs a server. Everything is in place and renders
+clean; nothing has run on a real VPS. See above.
 
 ### Not attempted
 

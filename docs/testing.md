@@ -201,13 +201,33 @@ The second and third are the interesting ones. Neither is reachable by any amoun
 of normal use: you have to kill the process at the wrong moment on purpose. That
 is now a documented step rather than an accident.
 
+## Multiple replicas
+
+`make verify-multi-replica` scales the gateway to two replicas and makes nine
+assertions through the Service, so requests land on either pod. It exists because
+this repository claimed replica-safety in three places as an argument from where
+the state lives, and never once ran it.
+
+What it checks is chosen so that any piece of accidentally per-process state
+fails loudly: a session minted by one replica accepted by the other, an API key
+minted through one authenticating MCP on either, one shared catalogue, two
+simultaneous boots neither duplicating seeded rows nor racing the migration, a
+tool call succeeding whichever replica receives it, two health loops not
+corrupting upstream status, and both replicas' calls in one audit log.
+
+Writing it found two bugs in the test and none in the gateway, which is worth
+recording because both were instructive. The first sent `cursor: null` to
+`tools/list`; the spec types that field as an optional string, so the SDK
+correctly rejected it and twelve identical failures looked like a replica fault.
+The second queried `audit_log.tool` for a prefixed name, when that column holds
+the upstream's own name and `exposed_name` holds the prefixed one.
+
 ## What is not covered
 
 - **No load or soak testing.** The timeout and rate-limit code paths are unit
   tested but never driven at volume.
-- **Multiple gateway replicas are never run.** The design is replica-safe, since
-  the negotiated protocol era and the tool catalogue live in Postgres rather than
-  in process memory, but that is an argument, not a test.
+- **Load and soak testing.** The timeout and rate-limit paths are unit tested but
+  never driven at volume.
 - **No chaos beyond one pod kill.** Killing Postgres, or partitioning the gateway
   from an upstream mid-call, is not exercised.
 - **The production charts are rendered, never applied.** Layer 2 asserts their

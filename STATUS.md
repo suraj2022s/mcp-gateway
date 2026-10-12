@@ -38,9 +38,17 @@ make verify-cold-start   # the gateway seeds itself from an EMPTY database
 
 | Layer | Result |
 |---|---|
+| Brief deliverables present | 66 of 66 |
 | Manifest invariants, 4 renders including production values | 186 passed |
+| Fresh clone in a scrubbed environment | 43 passed |
 | Cold start from an empty database | 11 passed |
+| Two gateway replicas | 9 passed |
 | Documentation consistency | traceability key matches the suite |
+
+`GET /metrics` on the gateway serves tool calls by server and outcome, a latency
+histogram per server, upstream up/down with its reason, consecutive probe
+failures and catalogue size. Read from the audit log rather than counted in
+memory, so the numbers survive a restart and agree whichever replica answers.
 
 ## The multi-store bonus
 
