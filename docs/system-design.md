@@ -525,6 +525,77 @@ upgrade and rollback, backups and sizing are in
 
 ---
 
+## 8b. Store provisioning
+
+Optional, off unless `stores.enabled=true`. The architecture is three decisions.
+
+### Helm, run from the gateway pod
+
+The brief allows "Helm or the Kubernetes API". Helm wins for one reason that
+outweighs the rest: it is **the same chart that installs the first store**.
+Provisioning runs `charts/store`, shipped inside the gateway image, so a new
+store gets the same probes, resource limits, NetworkPolicies, persistent volumes
+and idempotent WordPress bootstrap, with no second definition of what a store is
+to drift from the first.
+
+Building the manifests against the Kubernetes API instead would have meant
+maintaining those templates twice, in two languages, and the second copy would be
+wrong within a week.
+
+The cost is a helm binary in the image, pinned to the same version used locally
+and checksum-verified at build time, and a ServiceAccount that can create
+namespaces. Helm 3 has no in-cluster component, so it acts purely with this pod's
+permissions: the ClusterRole is the entire security boundary, and it is scoped to
+the resource types the chart renders rather than granted broadly. Section 5b of
+the threat model states the blast radius.
+
+The CLI rather than a library, because Helm's supported embedding route is its Go
+SDK and there is no equivalent for Node. The usual objection to shelling out,
+N+1 subprocesses to read release metadata, does not apply: state is read from
+Postgres, never from Helm.
+
+### The database is the intent, the cluster is the truth
+
+A `stores` row records what the platform believes; the cluster records what
+exists. They disagree whenever a process dies mid-operation, and `reconcile()` on
+boot is what resolves it rather than trusting the row.
+
+That is also why the provisioning deadline is a **timestamp**, not a timer. A
+timer dies with the process that set it. `started_at` survives, so a restart can
+compare it to the clock and decide whether the attempt is resumable or stale.
+
+Every operation is idempotent because it may run twice: `helm upgrade --install`
+converges whether or not a previous attempt got partway, and teardown treats
+"already gone" as success at every step.
+
+### Serialised per store, parallel across stores
+
+Helm takes no lock on a release. Two operations on the same release can interleave
+and produce a mixed result, and the fix its maintainers point to is a per-release
+lock in the calling application. So there is a keyed lock: one operation per store
+slug at a time, different stores concurrently, which is what lets several stores
+provision at once as the brief asks.
+
+### Three consequences worth stating
+
+**Per-store secrets are derived, not random.** All twelve values the chart needs
+are an HMAC of the platform credential key and the store slug. Random values
+break a retry: the second attempt would hand MariaDB a new root password while
+its data directory still held the one it was initialised with, and the database
+would then reject the application it had just told to use the new one.
+
+**The slug is immutable.** It is the namespace, the Helm release, the Ingress
+hostname and the MCP tool prefix at once. Renaming a store would rename every
+tool an agent has already learned, so the API refuses a slug that collides with
+an existing server and never offers a rename.
+
+**A finalizer is never forced.** Teardown waits for the namespace to terminate
+and reports failure if it does not, leaving the store's row visible. Stripping a
+finalizer to make a namespace disappear orphans whatever that finalizer was
+cleaning up, with nothing left pointing at it.
+
+---
+
 ## 9. Tradeoffs
 
 ### Why not adopt an existing gateway
@@ -608,9 +679,9 @@ In the order I would actually do it.
 9. **Scheduled backups.** `pg_dump` and `mariadb-dump` are documented as manual
    commands. A real deployment needs them as CronJobs with off-host storage,
    because a rollback restores manifests and not data.
-10. **Multi-store, which is the bonus.** The store chart is already installed per
-    store with its own namespace, database, Secrets, Ingress host and
-    NetworkPolicies, and each store's MCP server registers under its own slug so
-    tool names say which store they act on. What is missing is the platform-side
-    work: a store registry in the dashboard, and per-store rather than per-server
-    permissions.
+10. **Per-store rather than per-server permissions.** Multi-store provisioning is
+    now implemented (section 11), but a policy rule still names a tool, so
+    "members may read orders in store A but not store B" cannot be expressed. The
+    policy table already has a `server_id` column for exactly this, and a store
+    maps one-to-one to a server, so the data model is ready and the rule
+    evaluation is not.

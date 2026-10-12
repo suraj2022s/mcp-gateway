@@ -3,31 +3,87 @@
 # Multi-stage: the runtime image carries no TypeScript toolchain and no dev
 # dependencies. npm ci runs inside the build, so the lockfile is the single
 # source of truth and no host Node is required.
+#
+# BUILD CONTEXT
+#
+# This image is built from the REPOSITORY ROOT, not from services/gateway, so it
+# can carry charts/store for the multi-store provisioner. Build it with:
+#
+#   docker build -f services/gateway/Dockerfile -t urumi/gateway:dev .
+#
+# scripts/build-images.sh does that. Building with services/gateway as the
+# context fails on the chart COPY, which is the correct way for it to fail
+# rather than silently producing an image that cannot provision.
 
 FROM node:22.19-alpine AS build
 WORKDIR /app
 
-COPY package.json package-lock.json ./
+COPY services/gateway/package.json services/gateway/package-lock.json ./
 RUN npm ci
 
-COPY tsconfig.json ./
-COPY src ./src
+COPY services/gateway/tsconfig.json ./
+COPY services/gateway/src ./src
 RUN npx tsc -p tsconfig.json
 
 RUN npm ci --omit=dev
+
+# -------------------------------------------------------------------- helm
+#
+# Pinned and checksum-verified, in its own stage so neither curl nor the tarball
+# reaches the runtime image.
+#
+# The version matches the one used locally (helm 3.22.0). Helm's release
+# metadata format is tied to its major version, so a pod running helm 4 against
+# releases created by a local helm 3 would be reading a format it does not own.
+#
+# The checksum is the one published at get.helm.sh/<file>.sha256sum. Verifying it
+# matters even with a pinned version: the version pin says WHICH artifact, the
+# checksum says the bytes actually arrived unmodified, and the CDN is part of the
+# supply chain either way. A mismatch fails the build.
+FROM alpine:3.22 AS helm
+ARG HELM_VERSION=3.22.0
+ARG TARGETARCH=amd64
+RUN apk add --no-cache curl tar
+WORKDIR /tmp
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) sha="1e4ab49e429626cf6c6958d914248b78c9730803c2751b87627e171dc800e7bb" ;; \
+      arm64) sha="f14e804dfee240f55525b667488fe9adca349e63e00c9af634c0beb1421ac310" ;; \
+      *) echo "no pinned checksum for arch ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    file="helm-v${HELM_VERSION}-linux-${TARGETARCH}.tar.gz"; \
+    curl -fsSL -o "${file}" "https://get.helm.sh/${file}"; \
+    echo "${sha}  ${file}" | sha256sum -c -; \
+    tar -xzf "${file}"; \
+    install -m 0755 "linux-${TARGETARCH}/helm" /usr/local/bin/helm; \
+    helm version --short
 
 FROM node:22.19-alpine AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production
 ENV NPM_CONFIG_CACHE=/tmp/.npm
+# Helm writes cache, config and data under $HOME by default, and this container
+# runs as a uid with no home directory. Pointed at /tmp, which is writable, so
+# helm does not fail on its first run trying to create ~/.cache/helm.
+ENV HELM_CACHE_HOME=/tmp/.helm
+ENV HELM_CONFIG_HOME=/tmp/.helm
+ENV HELM_DATA_HOME=/tmp/.helm
 
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-COPY package.json ./
+COPY services/gateway/package.json ./
 # schema.sql is data, not code, so tsc does not emit it. The migrate step reads
 # it at boot, and it must sit next to the compiled db module.
-COPY src/db/schema.sql ./dist/db/schema.sql
+COPY services/gateway/src/db/schema.sql ./dist/db/schema.sql
+
+COPY --from=helm /usr/local/bin/helm /usr/local/bin/helm
+
+# The store chart, so provisioning a store runs the SAME templates that install
+# the first one. Copied rather than fetched from a chart repository on purpose:
+# the image and the chart version it provisions ship together, so a store created
+# a month from now is the store this image was tested with.
+COPY charts/store /charts/store
 
 USER 1000:1000
 

@@ -269,6 +269,40 @@ places where an item is only partly done.
 
 ### Attempted
 
+**The multi-store provisioning bonus.** Off by default; turn it on with
+`stores.enabled=true` in the platform values, which is also what creates the
+ServiceAccount that can manage namespaces.
+
+| Requirement | Where |
+| --- | --- |
+| Create and delete from the dashboard, with Provisioning / Ready / Failed, URL and created time | [Stores.tsx](services/dashboard/src/views/Stores.tsx), `/api/stores` in [api.ts](services/gateway/src/http/api.ts) |
+| Several at once | a keyed lock in [provisioner.ts](services/gateway/src/stores/provisioner.ts): parallel across stores, serial within one, because Helm takes no lock of its own |
+| Kubernetes-native, own namespace, database, Secrets, volumes and Ingress host | `helm upgrade --install` of **the same `charts/store`** that installs the first store, shipped inside the gateway image |
+| Automatic MCP registration, with tool names that say which store | the store's slug *is* its MCP slug, so its tools are `<slug>__list_orders` |
+| Clean teardown | registration first, then the release, then the namespace, which takes the Secrets and volumes with it |
+| Isolation | the chart's per-namespace NetworkPolicies; a provisioned store's MCP pod cannot reach another store's database or WordPress |
+| Guardrails | ResourceQuota and LimitRange per namespace, `stores.maxPerUser`, and a provisioning timeout enforced against a stored timestamp rather than an in-process timer |
+| Recovery | `reconcile()` on boot resumes or fails anything left mid-transition; `helm upgrade --install` makes a retry converge |
+
+Three things worth knowing, each found by testing rather than by reading:
+
+- **Per-store secrets are derived, not random.** All twelve values the chart needs
+  come from an HMAC of the platform key and the store slug. Random values would
+  break a retry: the second attempt would hand MariaDB a new root password while
+  its data directory still held the one it was initialised with.
+- **The bootstrap Job is an ordinary resource, not a Helm hook.** As a
+  `post-install` hook it deadlocked, because Helm runs post-install hooks only
+  after `--wait` is satisfied, and woo-mcp cannot pass its readiness probe until
+  the bootstrap has configured WooCommerce. That bug only ever affected the FIRST
+  install of a brand new store, which is why creating one finally surfaced it.
+- **A killed provisioner leaves the Helm release locked.** Helm records a
+  `pending-install` state that refuses every later attempt, so the reconciler
+  clears it before retrying.
+
+Not covered: nothing here runs on more than one node's worth of stores, and the
+cluster is soft multi-tenancy. Two stores are isolated from each other at the
+network and namespace level, but they share an API server and a kernel.
+
 **1. Production-like VPS deployment.** The same two charts, driven by
 [deploy/values-prod.yaml](deploy/values-prod.yaml) and
 [deploy/values-platform-prod.yaml](deploy/values-platform-prod.yaml), with
@@ -334,11 +368,6 @@ for tool-call rate, error rate or latency percentiles.
 
 ### Not attempted
 
-- **The multi-store provisioning bonus.** The brief says a working core is worth
-  more than an unfinished bonus, and this one is the largest item in the
-  document: a controller, per-store namespaces, quotas, retry-safe provisioning
-  and clean teardown. Depth on the core and on security hardening was the
-  deliberate trade.
 - **3. OAuth on the gateway.** API keys are hashed, revocable and per-user, which
   meets the mandatory requirement; the browser-login flow from the MCP
   authorization specification is not implemented.
@@ -360,8 +389,10 @@ services/gateway/      MCP endpoint, upstream manager, REST API, chat agent
 services/dashboard/    React dashboard
 services/wordpress/    WordPress + WP-CLI + pinned WooCommerce, one image
 deploy/                values files, k3d cluster config
-scripts/               verify-e2e.sh, checkout-cod.sh, build-images.sh,
-                       vps-install.sh, netpol-proof.sh, fix-low-mtu-network.sh
+scripts/               verify-e2e.sh, verify-cold-start.sh, check-brief.sh,
+                       check-manifests.py, check-traceability.py,
+                       checkout-cod.sh, build-images.sh, vps-install.sh,
+                       netpol-proof.sh, fix-low-mtu-network.sh
 docs/                  traceability, system design, MCP internals, threat
                        model, runbook, production, demo script
 ```

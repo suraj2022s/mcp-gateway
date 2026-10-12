@@ -1,25 +1,57 @@
 {{- if .Values.bootstrap.enabled }}
 {{/*
-Bootstrap runs as a Helm hook on install AND upgrade.
+Bootstrap is an ORDINARY resource, deliberately, not a Helm hook.
 
-hook-delete-policy: before-hook-creation is what makes it re-runnable. Job specs
-are effectively immutable, so without it a second `helm upgrade` fails with
-"field is immutable" instead of running the Job again.
+IT USED TO BE A post-install HOOK, AND THAT DEADLOCKED
 
-The initContainer waits for the database so the Job does not depend on
-`helm --wait` ordering.
+Helm runs post-install hooks only AFTER `--wait` is satisfied, which means after
+every Deployment reports ready. But woo-mcp's readiness probe pings WooCommerce,
+and WooCommerce cannot answer until this Job has installed and configured it. So:
+
+  helm --wait  waits for woo-mcp to be ready
+  woo-mcp      is not ready until WordPress is bootstrapped
+  the Job      does not run until helm --wait finishes
+
+Three-way deadlock, which ends at whatever timeout came first. A fresh install
+produced a namespace with MariaDB and WordPress running, woo-mcp stuck at 0/1,
+and NO bootstrap Job at all. It stayed hidden for a long time because an already
+bootstrapped store has a ready woo-mcp, so every upgrade after the first one
+satisfies --wait immediately and the hook does run; only the very first install
+of a brand new store hits it. The multi-store work is what finally created a
+brand new store.
+
+The alternative fix was to weaken woo-mcp's readiness to "my process is up". It
+was rejected: an MCP server that cannot reach its store genuinely has nothing to
+offer and should leave the Service, and the gateway's own health loop reports it
+as unreachable with a reason. Breaking Helm's ordering trap is the right place to
+fix this, not the probe.
+
+As a normal resource the Job is created alongside the Deployments, so `--wait`
+waits for both at once: the Job bootstraps WordPress, woo-mcp then passes its
+probe, and --wait is satisfied.
+
+WHY THE RELEASE REVISION IS IN THE NAME
+
+A Job's spec is effectively immutable, so a second `helm upgrade` against the
+same Job name fails with "field is immutable". The hook form solved that with
+hook-delete-policy; a normal resource solves it with a fresh name per revision.
+ttlSecondsAfterFinished then has Kubernetes clean up the finished ones, so the
+namespace does not accumulate a Job per upgrade.
+
+The script itself is idempotent, so re-running it on every upgrade is safe and is
+what makes `helm upgrade` a no-op on an already configured store.
 */}}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ include "store.fullname" . }}-bootstrap
+  name: {{ include "store.fullname" . }}-bootstrap-{{ .Release.Revision }}
   labels:
     {{- include "store.labels" . | nindent 4 }}
-  annotations:
-    helm.sh/hook: post-install,post-upgrade
-    helm.sh/hook-weight: "5"
-    helm.sh/hook-delete-policy: before-hook-creation
 spec:
+  # Finished Jobs are removed by Kubernetes an hour later: long enough to read
+  # the logs after a failed install, short enough that a store upgraded often
+  # does not collect them.
+  ttlSecondsAfterFinished: 3600
   backoffLimit: 3
   # Guardrail so a wedged bootstrap fails rather than hanging forever. The
   # multi-store bonus surfaces this as the per-store provisioning timeout.

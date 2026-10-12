@@ -85,6 +85,23 @@ export interface PolicyRow {
   effect: 'allow' | 'deny';
 }
 
+/** A provisioned store. See the `stores` table in schema.sql for the state machine. */
+export interface StoreRow {
+  id: string;
+  slug: string;
+  name: string;
+  namespace: string;
+  host: string;
+  status: 'provisioning' | 'ready' | 'failed' | 'deleting';
+  status_reason: string | null;
+  owner_user_id: string | null;
+  owner_email: string | null;
+  upstream_id: string | null;
+  started_at: Date;
+  created_at: Date;
+  updated_at: Date;
+}
+
 export class Db {
   private readonly pool: pg.Pool;
 
@@ -241,6 +258,96 @@ export class Db {
 
   async findUpstreamBySlug(slug: string): Promise<UpstreamRow | undefined> {
     return this.one<UpstreamRow>('SELECT * FROM upstream_servers WHERE slug = $1', [slug]);
+  }
+
+  // ------------------------------------------------------------------ stores
+
+  async listStores(): Promise<StoreRow[]> {
+    return this.query<StoreRow>('SELECT * FROM stores ORDER BY created_at DESC');
+  }
+
+  async listStoresByStatus(statuses: StoreRow['status'][]): Promise<StoreRow[]> {
+    return this.query<StoreRow>(
+      'SELECT * FROM stores WHERE status = ANY($1) ORDER BY started_at',
+      [statuses],
+    );
+  }
+
+  async findStore(id: string): Promise<StoreRow | undefined> {
+    return this.one<StoreRow>('SELECT * FROM stores WHERE id = $1', [id]);
+  }
+
+  async findStoreBySlug(slug: string): Promise<StoreRow | undefined> {
+    return this.one<StoreRow>('SELECT * FROM stores WHERE slug = $1', [slug]);
+  }
+
+  async countStoresByOwner(ownerUserId: string): Promise<number> {
+    const row = await this.one<{ n: string }>(
+      "SELECT count(*)::text AS n FROM stores WHERE owner_user_id = $1 AND status <> 'failed'",
+      [ownerUserId],
+    );
+    return Number(row?.n ?? 0);
+  }
+
+  /**
+   * Insert a store in `provisioning`.
+   *
+   * The UNIQUE constraints on slug and namespace are the real guard against two
+   * concurrent creates for the same name: checking first and inserting second is
+   * a race, so the second insert is left to fail and the API turns that into a
+   * 409.
+   */
+  async createStore(input: {
+    slug: string;
+    name: string;
+    namespace: string;
+    host: string;
+    ownerUserId: string;
+    ownerEmail: string;
+  }): Promise<StoreRow> {
+    const row = await this.one<StoreRow>(
+      `INSERT INTO stores
+         (id, slug, name, namespace, host, status, status_reason, owner_user_id, owner_email)
+       VALUES ($1,$2,$3,$4,$5,'provisioning','waiting for the Helm release',$6,$7)
+       RETURNING *`,
+      [
+        randomUUID(),
+        input.slug,
+        input.name,
+        input.namespace,
+        input.host,
+        input.ownerUserId,
+        input.ownerEmail,
+      ],
+    );
+    if (!row) throw new Error('failed to create store');
+    return row;
+  }
+
+  async setStoreStatus(
+    id: string,
+    status: StoreRow['status'],
+    reason: string | null,
+  ): Promise<void> {
+    await this.query(
+      `UPDATE stores SET status = $2, status_reason = $3, updated_at = now()
+       WHERE id = $1`,
+      [id, status, reason],
+    );
+  }
+
+  /** Ready, with the upstream it was registered as. Clears any earlier reason. */
+  async markStoreReady(id: string, upstreamId: string | null): Promise<void> {
+    await this.query(
+      `UPDATE stores
+          SET status = 'ready', status_reason = NULL, upstream_id = $2, updated_at = now()
+        WHERE id = $1`,
+      [id, upstreamId],
+    );
+  }
+
+  async deleteStore(id: string): Promise<void> {
+    await this.query('DELETE FROM stores WHERE id = $1', [id]);
   }
 
   async createUpstream(input: {

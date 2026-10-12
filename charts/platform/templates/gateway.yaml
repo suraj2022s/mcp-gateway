@@ -52,6 +52,11 @@ spec:
         {{- include "platform.labels" . | nindent 8 }}
         {{- include "platform.gateway.selectorLabels" . | nindent 8 }}
     spec:
+{{- if .Values.stores.enabled }}
+      # Only when provisioning is on. Without it the pod runs as the namespace
+      # default ServiceAccount, which can do nothing to the cluster.
+      serviceAccountName: {{ include "platform.fullname" . }}-provisioner
+{{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -147,6 +152,22 @@ spec:
               value: {{ .Values.gateway.catalogIntervalMs | quote }}
             - name: SEED_SERVERS
               value: {{ include "platform.seedServers" . | quote }}
+            - name: STORES_ENABLED
+              value: {{ .Values.stores.enabled | quote }}
+{{- if .Values.stores.enabled }}
+            - name: STORES_NAMESPACE_PREFIX
+              value: {{ .Values.stores.namespacePrefix | quote }}
+            - name: STORES_HOST_TEMPLATE
+              value: {{ .Values.stores.hostTemplate | quote }}
+            - name: STORES_MCP_URL_TEMPLATE
+              value: {{ .Values.stores.mcpUrlTemplate | quote }}
+            - name: STORES_CHART_PATH
+              value: {{ .Values.stores.chartPath | quote }}
+            - name: STORES_TIMEOUT_MS
+              value: {{ .Values.stores.timeoutMs | quote }}
+            - name: STORES_MAX_PER_USER
+              value: {{ .Values.stores.maxPerUser | quote }}
+{{- end }}
             # Read by the seeder when an entry names it in credentialFromEnv, so
             # the fx bearer token reaches the database encrypted without ever
             # being written into a values file.

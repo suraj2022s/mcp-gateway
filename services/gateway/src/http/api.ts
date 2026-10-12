@@ -23,6 +23,7 @@ import { encryptSecret, describeSecret } from '../crypto/secretbox.js';
 import { validateSlug } from '../mcp/naming.js';
 import { assertSafeUpstreamUrl, SsrfBlocked } from '../mcp/ssrf.js';
 import type { UpstreamManager } from '../mcp/upstream.js';
+import type { StoreProvisioner } from '../stores/provisioner.js';
 import { describeUpstreamError } from '../mcp/upstream.js';
 import { PolicyEngine } from '../auth/policy.js';
 import { requireAnyAuth, requireAdmin, SESSION_COOKIE } from './auth.js';
@@ -73,10 +74,12 @@ export interface ApiDeps {
   policy: PolicyEngine;
   notifyToolsChanged: () => void;
   reloadPolicy: () => Promise<void>;
+  /** Absent when multi-store provisioning is disabled, which is the default. */
+  stores?: StoreProvisioner;
 }
 
 export function createApiRouter(deps: ApiDeps): Router {
-  const { cfg, db, upstreams, policy } = deps;
+  const { cfg, db, upstreams, policy, stores } = deps;
   const router = Router();
   const auth = requireAnyAuth(db, cfg);
 
@@ -394,6 +397,155 @@ export function createApiRouter(deps: ApiDeps): Router {
   });
 
   // --------------------------------------------------------------- members
+
+  // ----------------------------------------------------------------- stores
+  //
+  // The multi-store bonus. Every route refuses with 501 when provisioning is
+  // disabled, rather than 404: the feature exists, this deployment has not been
+  // given the ServiceAccount that can create namespaces.
+
+  /** Reserved because they are this platform's own namespaces, not stores. */
+  const RESERVED_STORE_SLUGS = new Set(['urumi', 'platform', 'gateway', 'default', 'store']);
+
+  function storesEnabled(res: Response): StoreProvisioner | undefined {
+    if (!stores?.enabled) {
+      fail(
+        res,
+        501,
+        'multi-store provisioning is not enabled in this deployment. Set stores.enabled=true ' +
+          'in the platform values, which also grants the gateway a ServiceAccount that can ' +
+          'create namespaces.',
+      );
+      return undefined;
+    }
+    return stores;
+  }
+
+  /** What the dashboard shows. No secrets, and the same shape for both roles. */
+  function storeView(row: Awaited<ReturnType<typeof db.listStores>>[number]) {
+    return {
+      id: row.id,
+      slug: row.slug,
+      name: row.name,
+      namespace: row.namespace,
+      // Scheme included so the dashboard can link it directly.
+      url: `http://${row.host}`,
+      host: row.host,
+      status: row.status,
+      statusReason: row.status_reason,
+      ownerEmail: row.owner_email,
+      // The tool prefix is the slug, which is the whole point of sharing it.
+      toolPrefix: `${row.slug}__`,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  router.get('/stores', auth, async (_req, res) => {
+    if (!storesEnabled(res)) return;
+    const rows = await db.listStores();
+    res.json({ stores: rows.map(storeView), inFlight: stores?.inFlight ?? 0 });
+  });
+
+  router.post('/stores', auth, requireAdmin, async (req, res) => {
+    const provisioner = storesEnabled(res);
+    if (!provisioner) return;
+
+    const body = parseBody(
+      z.object({
+        slug: z.string().min(2).max(20),
+        name: z.string().min(1).max(100).optional(),
+      }),
+      req,
+      res,
+    );
+    if (!body) return;
+
+    const slug = body.slug.toLowerCase();
+
+    // The slug is load-bearing in four places at once: the namespace, the Helm
+    // release name, the Ingress hostname label and the MCP tool prefix. The tool
+    // grammar is the strictest of the four, so validating against it covers the
+    // rest. Rejecting here rather than at install time means a bad name fails in
+    // the form instead of halfway through provisioning.
+    const check = validateSlug(slug);
+    if (!check.ok) {
+      return fail(res, 400, `invalid store slug: ${check.reason}`);
+    }
+    if (RESERVED_STORE_SLUGS.has(slug)) {
+      return fail(res, 400, `"${slug}" is reserved for the platform's own namespaces`);
+    }
+    // A store registers an upstream under its slug, so a collision with an
+    // existing server would make tool names ambiguous.
+    if (await db.findUpstreamBySlug(slug)) {
+      return fail(res, 409, `an MCP server is already registered under the slug "${slug}"`);
+    }
+
+    const principal = req.principal!;
+    if (principal.role !== 'admin') {
+      // Unreachable behind requireAdmin; kept so the ceiling is enforced by this
+      // function rather than by the middleware stack above it.
+      return fail(res, 403, 'only an admin may create a store');
+    }
+    const owned = await db.countStoresByOwner(principal.userId);
+    if (owned >= cfg.stores.maxPerUser) {
+      return fail(
+        res,
+        409,
+        `you already own ${owned} stores, and the limit is ${cfg.stores.maxPerUser}. ` +
+          `Delete one, or raise stores.maxPerUser in the platform values.`,
+      );
+    }
+
+    try {
+      const row = await provisioner.create({
+        slug,
+        name: body.name || `Store ${slug}`,
+        ownerUserId: principal.userId,
+        ownerEmail: principal.userEmail,
+      });
+      log.info('store creation requested', {
+        slug,
+        namespace: row.namespace,
+        by: principal.userEmail,
+      });
+      // 202, not 201: the row exists but the store does not yet. The dashboard
+      // polls for Provisioning -> Ready.
+      res.status(202).json({ store: storeView(row) });
+    } catch (err) {
+      // The UNIQUE constraints on slug and namespace are what actually settle
+      // two concurrent creates of the same name, because checking first and
+      // inserting second is a race.
+      if (/duplicate key|unique/i.test(String(err))) {
+        return fail(res, 409, `a store with the slug "${slug}" already exists`);
+      }
+      throw err;
+    }
+  });
+
+  router.delete('/stores/:id', auth, requireAdmin, async (req, res) => {
+    const provisioner = storesEnabled(res);
+    if (!provisioner) return;
+
+    const row = await db.findStore(param(req, 'id'));
+    if (!row) return fail(res, 404, 'no such store');
+
+    if (row.status === 'deleting') {
+      // Idempotent: a second Delete click is not an error, and must not start a
+      // second teardown.
+      return res.status(202).json({ store: storeView(row) });
+    }
+
+    await provisioner.destroy(row);
+    log.info('store deletion requested', {
+      slug: row.slug,
+      namespace: row.namespace,
+      by: req.principal!.userEmail,
+    });
+
+    const after = await db.findStore(row.id);
+    res.status(202).json({ store: after ? storeView(after) : storeView(row) });
+  });
 
   router.get('/members', auth, requireAdmin, async (_req, res) => {
     const users = await db.listUsers();

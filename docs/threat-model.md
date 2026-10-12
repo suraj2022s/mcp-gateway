@@ -480,6 +480,86 @@ that it holds no Secret and no credential, and is given egress to 443 only.
 
 ---
 
+## 5b. Store provisioning, and what it widens
+
+This section exists because enabling the multi-store bonus changes the gateway's
+blast radius more than any other feature, and the change should be stated rather
+than discovered.
+
+### What is granted
+
+With `stores.enabled=true`, the gateway pod runs under a ServiceAccount bound to
+a ClusterRole. Helm 3 has no in-cluster component, so `helm install` run from
+that pod acts with exactly those permissions and nothing more. The ClusterRole
+*is* the security boundary for the whole feature.
+
+It is scoped to the resource types a store is made of, derived from the chart's
+own rendered output rather than guessed:
+
+| Granted | Verbs | Why |
+| --- | --- | --- |
+| `namespaces` | get, list, watch, create, **patch**, **delete** | one per store; patch to label it so the gateway's egress policy can select it; delete is what removes a store's Secrets and volumes |
+| `services`, `configmaps`, `secrets`, `persistentvolumeclaims`, `resourcequotas`, `limitranges` | full | the objects a store consists of, plus Helm's own release state, which it stores as a Secret |
+| `deployments`, `jobs` | full | the store's workloads and its bootstrap |
+| `ingresses`, `networkpolicies` | full | the storefront's host, and the store's isolation |
+| `pods`, `events`, `replicasets` | get, list, watch | `helm --wait` polls these; events are what make a failure diagnosable |
+
+Deliberately absent, and each one is an escalation path: wildcard verbs or
+resources, `pods/exec`, `pods/portforward`, `roles` and `rolebindings`,
+`clusterroles`, CRDs, `nodes`, `persistentvolumes`, `serviceaccounts`. All six
+are asserted denied in the deployment check, not merely omitted from the
+template:
+
+```bash
+kubectl auth can-i create pods/exec \
+  --as=system:serviceaccount:urumi:urumi-platform-provisioner    # no
+```
+
+### What that means if the gateway is compromised
+
+Anyone who can run code in the gateway container can, with this enabled, **create
+and delete namespaces and everything in them, cluster-wide**. Concretely: they
+can delete any store, and they can create workloads in new namespaces that
+consume the cluster's capacity. They cannot read another namespace's Secrets
+unless they create a workload that mounts them, which the absence of
+`serviceaccounts` and `rolebindings` makes harder but not impossible, and they
+cannot exec into an existing pod or grant themselves further permissions.
+
+`delete` on namespaces is the most dangerous verb present and it has no narrower
+form: teardown has to remove the namespace, because that is what takes the
+Secrets and the PersistentVolumeClaims with it. It is bounded by the application
+rather than by RBAC, which is a real limitation: the provisioner only ever deletes
+a namespace that matches a row in its own `stores` table, but RBAC would permit
+any.
+
+Mitigations actually in place: the feature is **off by default**, no RBAC object
+is created when it is off, only an admin may create or delete a store, there is a
+per-user ceiling, and every create and delete is logged with the acting admin's
+email.
+
+### Soft tenancy, stated plainly
+
+Two provisioned stores are isolated at the namespace and network level, and that
+is demonstrable: a store's MCP pod cannot reach another store's database or
+WordPress. They are **not** isolated at the kernel or control-plane level. They
+share a node, a kernel and an API server. A container escape in one store's
+WordPress reaches the others. This is soft multi-tenancy, which is what
+Kubernetes provides by default; hard tenancy would need separate clusters, or
+virtual control planes and a sandboxed runtime.
+
+The per-namespace ResourceQuota and LimitRange bound noisy-neighbour effects on
+CPU, memory, volume count and object count. They do not bound shared resources
+that have no quota, such as API server request budget or node network bandwidth.
+
+### A finalizer is never forced
+
+Teardown waits for a namespace to terminate and reports failure if it does not.
+It never strips a finalizer to make the namespace go away, because a finalizer is
+usually a controller waiting to clean up something outside the namespace, and
+forcing past it orphans whatever that was with nothing left pointing at it. The
+store's row therefore survives a failed teardown, which is the visible-failure
+end of that trade.
+
 ## 6. What we do not defend against
 
 - **Anyone holding cluster credentials.** `kubectl port-forward` and

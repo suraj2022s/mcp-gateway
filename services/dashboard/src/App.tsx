@@ -1,9 +1,9 @@
 /**
  * App shell: session handling and view switching.
  *
- * No router library. There are seven views and no need for deep links or URL
- * state, so a discriminated union in component state is less machinery than a
- * router and one fewer dependency to justify.
+ * No router library. There are a handful of views and no need for deep links or
+ * URL state, so a discriminated union in component state is less machinery than
+ * a router and one fewer dependency to justify.
  */
 
 import { useCallback, useEffect, useState } from 'react';
@@ -14,8 +14,9 @@ import { Chat } from './views/Chat.tsx';
 import { Keys } from './views/Keys.tsx';
 import { Audit } from './views/Audit.tsx';
 import { Team } from './views/Team.tsx';
+import { Stores } from './views/Stores.tsx';
 
-type View = 'servers' | 'chat' | 'keys' | 'audit' | 'team';
+type View = 'servers' | 'stores' | 'chat' | 'keys' | 'audit' | 'team';
 
 interface NavEntry {
   id: View;
@@ -32,6 +33,13 @@ const NAV: NavEntry[] = [
     heading: 'Upstream MCP servers',
     blurb:
       'Every registered server, its live status, and the tools it exposes through the gateway. Status refreshes on its own.',
+  },
+  {
+    id: 'stores',
+    label: 'Stores',
+    heading: 'Stores',
+    blurb:
+      'Provision a WooCommerce store into its own namespace, with its own database, volumes and Ingress host. Its MCP server registers itself, and its tools are prefixed with the store slug.',
   },
   {
     id: 'chat',
@@ -145,6 +153,7 @@ export function App() {
         </header>
 
         {current.id === 'servers' && <Servers me={me} />}
+        {current.id === 'stores' && <Stores me={me} />}
         {current.id === 'chat' && <Chat me={me} />}
         {current.id === 'keys' && <Keys me={me} />}
         {current.id === 'audit' && <Audit />}

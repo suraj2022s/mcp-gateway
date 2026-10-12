@@ -373,6 +373,86 @@ Cover four things, briefly:
 
 ---
 
+## 10b. The bonus: provision a second store (2 minutes 30)
+
+The brief's own test for this section: compare today's orders across two stores,
+then delete one and show that its tools and resources are gone.
+
+**Have this ready before you record.** Provisioning takes about 90 seconds, which
+is dead air. Either start it just before this section and cut to it, or
+provision ahead of time and demonstrate only the comparison and the teardown.
+
+Turn it on first; it is off by default, because enabling it is what grants the
+gateway a ServiceAccount that can manage namespaces:
+
+```bash
+helm upgrade urumi charts/platform -n urumi \
+  -f deploy/values-platform-local.yaml -f deploy/values-secrets.yaml \
+  --set host=app.localtest.me --set stores.enabled=true --wait
+```
+
+**Say while it comes up:** every store is a Helm release of the same chart that
+installed the first one, shipped inside the gateway image. So a new store gets
+the same probes, the same resource limits, the same NetworkPolicies and the same
+idempotent WordPress bootstrap, with no second definition of what a store is.
+
+In the dashboard, **Stores** → create one with the slug `bee`. Point out that the
+slug becomes four things at once: the namespace, the Helm release, the hostname
+and the MCP tool prefix. That is why it cannot be renamed later; renaming a store
+would rename every tool an agent has already learned.
+
+While it provisions:
+
+```bash
+kubectl get ns store-bee
+kubectl -n store-bee get pods,pvc,ingress,resourcequota,limitrange
+```
+
+**Point at the quota and the LimitRange.** Those are on for a provisioned store
+and off for the first one, which is installed by hand with the whole cluster to
+itself. The quota caps what one store can take; the LimitRange gives a pod that
+forgets to ask some limits anyway.
+
+When it says Ready, the headline moment, in the chat agent:
+
+> Compare how many orders came in today across the two stores: the woo store and
+> the bee store. Give the count for each.
+
+It calls `woo__list_orders` **and** `bee__list_orders` in one turn. Nothing about
+that is hardcoded: the second store registered its own MCP server when it came
+up, and the prefix is what makes the two legible to the model.
+
+Then isolation, which is the claim worth proving rather than asserting:
+
+```bash
+# store-bee's MCP server cannot reach store-a's database
+kubectl -n store-bee exec deploy/bee-store-woo-mcp -- \
+  node -e "const s=require('net').connect(3306,'store-a-store-mariadb.store-a.svc.cluster.local');
+           s.setTimeout(5000);
+           s.on('connect',()=>console.log('REACHED IT'));
+           s.on('timeout',()=>console.log('blocked'));
+           s.on('error',e=>console.log('blocked:',e.code));"
+```
+
+Then delete it from the dashboard and show what went:
+
+```bash
+kubectl get ns store-bee          # NotFound
+helm -n store-bee list            # empty
+kubectl get pv | grep store-bee   # nothing
+```
+
+and in the chat agent, ask about the bee store again: its tools are gone, so the
+agent has nothing to call.
+
+**The honest line to say here:** three of the four bugs in this feature were only
+reachable by killing the provisioner mid-install on purpose. The bootstrap Job
+used to be a Helm hook, which deadlocked against woo-mcp's readiness probe on the
+very first install of a brand new store; a killed Helm leaves the release locked
+in `pending-install`; and the bootstrap script was not idempotent against a
+half-installed plugin directory. None of them could happen on a store that had
+ever worked, which is exactly why they survived so long.
+
 ## 11. Local to production (1 minute 30)
 
 On screen: `deploy/values-local.yaml` and `deploy/values-prod.yaml` side by side,
@@ -429,6 +509,9 @@ In order:
 
 1. The persistence demonstration in section 3 (pod delete and reload).
 2. The upgrade and rollback commands in section 11; describe them instead.
+3. Section 10b's provisioning wait. Provision the second store before recording
+   and keep only the cross-store comparison and the teardown, which are the two
+   moments that actually show something.
 3. The `get_order` PII masking, if you were planning to show it.
 
 Do **not** cut: the two-upstream prompt, the revoke, the disable, the pod kill,

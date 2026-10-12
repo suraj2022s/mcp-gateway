@@ -1,6 +1,6 @@
 # Status
 
-Honest state of the build. Updated 2026-10-11.
+Honest state of the build. Updated 2026-10-12.
 
 Nothing is marked done unless it was verified against the live cluster. Where a
 thing is unproven, it says so.
@@ -25,8 +25,68 @@ k3s version as the VPS target (v1.37.1).
 | Isolation | the store's MCP server unreachable from an unrelated namespace, and has no Ingress and no NodePort |
 | Audit | calls attributed to the right user; denials recorded, not just successes; argument digest stored rather than raw arguments |
 
-Unit tests: **85 passing** (70 gateway, 15 woo-mcp). All four services typecheck
+Unit tests: **96 passing** (81 gateway, 15 woo-mcp). All four services typecheck
 clean and the dashboard builds for production.
+
+Four more layers run outside `make verify`:
+
+```
+make check-docs          # the traceability key still matches the suite
+make lint                # both charts render, and 186 manifest invariants hold
+make verify-cold-start   # the gateway seeds itself from an EMPTY database
+```
+
+| Layer | Result |
+|---|---|
+| Manifest invariants, 4 renders including production values | 186 passed |
+| Cold start from an empty database | 11 passed |
+| Documentation consistency | traceability key matches the suite |
+
+## The multi-store bonus
+
+**Implemented and verified on the live cluster**, off by default
+(`stores.enabled=true` turns it on, which is also what creates the ServiceAccount
+that can manage namespaces). See the stand-out list in
+[README.md](README.md#bonus-and-stand-out-items) for the requirement-by-requirement
+table.
+
+Verified by hand, not by the suite: a store provisioned from the dashboard in
+about 90 seconds, reached Ready, registered its own MCP server, and its tools
+appeared as `bee__list_orders` and so on. One prompt made the chat agent compare
+today's orders across **both** stores, calling `woo__list_orders` and
+`bee__list_orders`. Deleting it removed its tools, its registration, its
+namespace, its volumes and its Helm release in 24 seconds, after which the agent
+could no longer reach it. A provisioned store's MCP pod is blocked from another
+store's database and WordPress. Killing the gateway mid-provision and letting it
+restart produced a store that reconciled and reached Ready 60 seconds later.
+
+Four bugs were found by doing that, three of which no amount of normal use would
+have reached:
+
+1. The bootstrap Job, as a Helm `post-install` hook, **deadlocked** against
+   woo-mcp's readiness probe on the first install of a brand new store. It is an
+   ordinary resource now. This also affected a from-scratch install of the first
+   store, so it was not bonus-only.
+2. A killed provisioner leaves the Helm release in `pending-install`, which
+   refuses every retry. The reconciler clears it.
+3. The bootstrap script was not idempotent against a half-installed plugin
+   directory left in a surviving volume.
+4. The gateway's egress NetworkPolicy has to allow the API server's **endpoint**
+   address, not its Service ClusterIP, because a policy is matched after
+   kube-proxy rewrites the destination.
+
+### Not done in the bonus
+
+- **No automated assertion in `make verify`.** Creating a store costs minutes and
+  leaves a namespace behind on failure, so it is covered by unit tests and a
+  scripted walkthrough instead.
+- **Concurrency is tested at the lock, not in the cluster.** Two stores
+  provisioning simultaneously is a unit test of the keyed lock; it has not been
+  run for real.
+- **Soft tenancy only.** Stores are isolated by namespace and NetworkPolicy, not
+  by kernel or control plane. They share a node and an API server. See
+  [docs/threat-model.md](docs/threat-model.md) section 5b for the blast radius of
+  the ClusterRole this feature needs.
 
 ## All four layers work
 

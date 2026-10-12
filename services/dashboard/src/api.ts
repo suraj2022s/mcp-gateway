@@ -149,6 +149,23 @@ export interface ChatReply {
 }
 
 /** Carries the status so callers can distinguish 401 and 403 from a real fault. */
+/** A provisioned store. Mirrors storeView() in the gateway's API. */
+export interface Store {
+  id: string;
+  slug: string;
+  name: string;
+  namespace: string;
+  url: string;
+  host: string;
+  status: 'provisioning' | 'ready' | 'failed' | 'deleting';
+  statusReason: string | null;
+  ownerEmail: string | null;
+  /** `<slug>__`, so it is obvious which store a tool acts on. */
+  toolPrefix: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly detail: unknown;
@@ -224,6 +241,12 @@ export const api = {
   deleteServer: (id: string) => request<{ ok: true }>('DELETE', `/api/servers/${id}`),
   approveTool: (serverId: string, originalName: string) =>
     request<{ ok: true }>('POST', `/api/servers/${serverId}/tools/${encodeURIComponent(originalName)}/approve`),
+
+  // stores (the multi-store bonus; 501 when provisioning is disabled)
+  stores: () => request<{ stores: Store[]; inFlight: number }>('GET', '/api/stores'),
+  createStore: (slug: string, name?: string) =>
+    request<{ store: Store }>('POST', '/api/stores', name ? { slug, name } : { slug }),
+  deleteStore: (id: string) => request<{ store: Store }>('DELETE', `/api/stores/${id}`),
 
   // members
   members: () => request<{ members: Member[] }>('GET', '/api/members'),

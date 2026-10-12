@@ -129,6 +129,36 @@ export interface Config {
    */
   seedServers: SeedServer[];
 
+  /**
+   * Multi-store provisioning (the bonus section).
+   *
+   * Off unless the chart enables it, because it is the one feature that needs a
+   * ServiceAccount able to create namespaces. A deployment that does not want
+   * that capability should not have it, and with `enabled: false` the API
+   * returns 501 rather than pretending.
+   */
+  stores: {
+    enabled: boolean;
+    /** Namespace prefix, so a store's namespace is predictable from its slug. */
+    namespacePrefix: string;
+    /** `{slug}` is substituted. Becomes the Ingress host and WP_HOME. */
+    hostTemplate: string;
+    /** `{slug}` and `{namespace}` are substituted. */
+    mcpUrlTemplate: string;
+    /** Path to charts/store inside this image. */
+    chartPath: string;
+    helmBinary: string;
+    /** Extra values files passed to every provisioned store. */
+    extraValuesFiles: string[];
+    /**
+     * One provisioning attempt's deadline, also the reconciler's staleness
+     * bound. A WordPress bootstrap is genuinely slow, so this is minutes.
+     */
+    timeoutMs: number;
+    /** Ceiling per non-admin user, so one member cannot fill the cluster. */
+    maxPerUser: number;
+  };
+
   /** Per-key rate limit. */
   rateLimitPerMinute: number;
 
@@ -235,6 +265,25 @@ export function loadConfig(): Config {
     catalogIntervalMs: optionalInt('CATALOG_INTERVAL_MS', 300_000),
 
     seedServers: parseSeedServers(),
+
+    stores: {
+      enabled: process.env.STORES_ENABLED === 'true',
+      namespacePrefix: process.env.STORES_NAMESPACE_PREFIX ?? 'store-',
+      hostTemplate: process.env.STORES_HOST_TEMPLATE ?? 'shop-{slug}.localtest.me',
+      mcpUrlTemplate:
+        process.env.STORES_MCP_URL_TEMPLATE ??
+        'http://{slug}-store-woo-mcp.{namespace}.svc.cluster.local:3000/mcp',
+      chartPath: process.env.STORES_CHART_PATH ?? '/charts/store',
+      helmBinary: process.env.HELM_BINARY ?? 'helm',
+      extraValuesFiles: (process.env.STORES_VALUES_FILES ?? '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean),
+      // 15 minutes. A WordPress bootstrap installs WooCommerce, creates pages
+      // and seeds products; on a cold image pull it is minutes, not seconds.
+      timeoutMs: optionalInt('STORES_TIMEOUT_MS', 900_000),
+      maxPerUser: optionalInt('STORES_MAX_PER_USER', 3),
+    },
 
     rateLimitPerMinute: optionalInt('RATE_LIMIT_PER_MINUTE', 120),
 

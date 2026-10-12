@@ -111,6 +111,41 @@ llm:
   baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai"
   maxToolRounds: 6
 
+# ------------------------------------------------------- multi-store (bonus)
+
+# Provisioning stores from the dashboard.
+#
+# OFF by default, and the default is the point: enabling this creates a
+# ServiceAccount that can create and DELETE namespaces, bound cluster-wide,
+# because namespace creation has no namespaced form. A deployment that does not
+# provision stores should not carry that capability. With it off, the /api/stores
+# routes answer 501 and no RBAC object is created at all.
+#
+# See charts/platform/templates/rbac.yaml for exactly which verbs are granted
+# and which are deliberately withheld.
+stores:
+  enabled: false
+  # A store's namespace is this prefix plus its slug, so it is predictable from
+  # the slug alone and `kubectl get ns` reads as a list of stores.
+  namespacePrefix: "store-"
+  # {slug} is substituted. Becomes the Ingress host, WP_HOME and WP_SITEURL, so
+  # it must resolve to the ingress controller. For a VPS use a wildcard DNS
+  # record, e.g. shop-{slug}.example.com with *.example.com pointing at the node.
+  hostTemplate: "shop-{slug}.localtest.me"
+  # Where the new store's MCP server will answer. Derived from the chart's own
+  # naming: release name is the slug, so the Service is <slug>-store-woo-mcp.
+  mcpUrlTemplate: "http://{slug}-store-woo-mcp.{namespace}.svc.cluster.local:3000/mcp"
+  # charts/store inside the gateway image. The image ships the chart, so a store
+  # provisioned later is the store this image was tested with.
+  chartPath: "/charts/store"
+  # One attempt's deadline, and the staleness bound the reconciler uses after a
+  # restart. A WordPress bootstrap installs WooCommerce, creates pages and seeds
+  # products; on a cold image pull that is minutes.
+  timeoutMs: 900000
+  # Ceiling per user, so one person cannot fill the cluster. Counts stores that
+  # are provisioning or ready, not failed ones.
+  maxPerUser: 3
+
 # ---------------------------------------------------------------- upstreams
 
 # Upstream MCP servers registered automatically the first time the gateway boots,
@@ -176,6 +211,27 @@ networkPolicy:
   # reach it.
   storeNamespaces:
     - store-a
+  # Where the Kubernetes API server is reachable, for the provisioner's egress
+  # rule. Only used when stores.enabled is true.
+  #
+  # A LIST, and it must include the address the API server's ENDPOINT has, not
+  # just its Service ClusterIP. This is the part that is easy to get wrong: a
+  # NetworkPolicy ipBlock is matched against the destination AFTER kube-proxy has
+  # rewritten it, so a pod connecting to 10.43.0.1:443 is actually judged against
+  # the node address behind that Service. Allowing only the service CIDR produces
+  # a connection the policy rejects while every other pod in the cluster reaches
+  # the API fine, and the error reads "Kubernetes cluster unreachable", which
+  # sends you looking at RBAC.
+  #
+  # Find the real endpoint with:
+  #   kubectl get endpoints kubernetes -n default
+  #
+  # Defaults cover a k3d cluster: the k3s service CIDR plus the Docker bridge the
+  # node containers sit on. On a VPS the second entry should be the node subnet,
+  # or the single node address with /32.
+  apiServerCidrs:
+    - "10.43.0.0/16"
+    - "172.18.0.0/16"
 
 # Secrets, generated once by `make bootstrap` into deploy/values-secrets.yaml.
 # See charts/store/values.yaml for why the lookup+randAlphaNum pattern is

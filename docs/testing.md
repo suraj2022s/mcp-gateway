@@ -3,12 +3,18 @@
 Five layers, each one justified by something that actually broke. Run them all:
 
 ```bash
+make check-brief       # all 66 deliverables the brief names are present
 make check-docs        # the traceability matrix still matches the suite
 make lint              # charts render, and 186 manifest invariants hold
-make test              # 85 unit tests across both services
+make test              # 96 unit tests across both services
 make verify-cold-start # the gateway seeds itself from an EMPTY database
 make verify            # 29 end-to-end assertions against the live cluster
 ```
+
+`check-brief` is a completeness check, the others are correctness checks. It
+proves a requirement is present and wired up; it does not prove it works. Both
+kinds are needed, and the distinction matters: the two requirements that turned
+out to be missing were both ones everyone *believed* were met.
 
 | Layer | Checks | Needs a cluster | Catches |
 | --- | --- | --- | --- |
@@ -169,6 +175,32 @@ reverted:
   and a second run started soon after the first was otherwise asserting against a
   pod still coming back.
 
+## The multi-store bonus
+
+Its own failure modes, and how each is checked.
+
+`test/stores.test.ts` covers the two pieces that fail silently. The keyed lock:
+same store serialised, different stores parallel, a failed operation still
+releasing the lock. And the secret derivation: stable across retries, distinct
+per store and per purpose, and restricted to an alphabet safe in a `--set`
+argument.
+
+Everything else needed a real cluster and a deliberately hostile test, because
+three of the four bugs found here only appear on a path a successful run never
+takes:
+
+| Test | What it exposed |
+| --- | --- |
+| Provision a brand new store | The bootstrap Job, as a `post-install` hook, deadlocked against woo-mcp's readiness probe. Invisible on any store that had ever been bootstrapped. |
+| Kill the gateway mid-provision | Helm leaves the release in `pending-install`, which refuses every retry with "another operation is in progress" about a process that no longer exists. |
+| Kill it, then let the retry run | The bootstrap script was not idempotent against a half-installed plugin directory left in the surviving volume: `wp plugin install` refused to overwrite it and the Job errored. |
+| Delete a store | Tools, registration, namespace, volumes and release all gone, and the agent can no longer call it. |
+| Reach across stores | A provisioned store's MCP pod is blocked from another store's database and WordPress. |
+
+The second and third are the interesting ones. Neither is reachable by any amount
+of normal use: you have to kill the process at the wrong moment on purpose. That
+is now a documented step rather than an accident.
+
 ## What is not covered
 
 - **No load or soak testing.** The timeout and rate-limit code paths are unit
@@ -180,5 +212,12 @@ reverted:
   from an upstream mid-call, is not exercised.
 - **The production charts are rendered, never applied.** Layer 2 asserts their
   content; no VPS has run them.
+- **Store provisioning has no automated assertion in the suite.** It is verified
+  by the scripted walkthrough in the demo script and by the unit tests above; the
+  end-to-end suite does not create a store, because doing so costs minutes and
+  leaves a namespace behind on any failure.
+- **Concurrent provisioning is tested at the lock, not in the cluster.** Two
+  stores coming up at once is covered by a unit test of the keyed lock, not by
+  actually provisioning two at the same time.
 - **A cancelled tool call keeps running inside woo-mcp.** Known and documented in
   [STATUS.md](../STATUS.md), not asserted.

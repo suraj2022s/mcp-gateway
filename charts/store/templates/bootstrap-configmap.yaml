@@ -80,17 +80,43 @@ data:
     # ---------------------------------------------------------- woocommerce
     # Installed from the archives baked into the image, so bootstrap needs no
     # outbound network and two runs of the same image produce the same store.
+    # Three states, not two, and the third one is why this is written out.
+    #
+    # `is-active` alone was the original guard, and it is not enough. An
+    # interrupted bootstrap can leave the plugin DIRECTORY in the wp-content
+    # volume without the plugin being installed as far as WordPress is concerned:
+    # a partially unpacked copy, or a complete copy whose activation never ran.
+    # The volume survives `helm uninstall`, so the next attempt finds that
+    # directory, falls through to `wp plugin install`, and fails with
+    #
+    #   Warning: Destination folder already exists.
+    #   Plugin installation failed.
+    #
+    # after which the whole Job errors and the store never finishes provisioning.
+    # Found by killing the provisioner mid-install on purpose and letting the
+    # reconciler retry, which is the one path that produces a half-populated
+    # volume.
+    #
+    # --force is what makes the last branch safe: it overwrites a directory left
+    # by an interrupted run instead of refusing. Reinstalling a pinned archive
+    # over itself is a no-op in every other respect.
     if wp plugin is-active woocommerce 2>/dev/null; then
       echo "--> woocommerce already active ($(wp plugin get woocommerce --field=version))"
+    elif wp plugin is-installed woocommerce 2>/dev/null; then
+      echo "--> woocommerce present but inactive; activating"
+      wp plugin activate woocommerce
     else
       echo "--> installing woocommerce from the image (pinned {{ .Values.woocommerce.version }})"
-      wp plugin install /usr/src/urumi/woocommerce.zip --activate
+      wp plugin install /usr/src/urumi/woocommerce.zip --force --activate
     fi
 
     if wp theme is-active {{ .Values.woocommerce.theme }} 2>/dev/null; then
       echo "--> theme already active"
+    elif wp theme is-installed {{ .Values.woocommerce.theme }} 2>/dev/null; then
+      echo "--> theme present but inactive; activating"
+      wp theme activate {{ .Values.woocommerce.theme }}
     else
-      wp theme install /usr/src/urumi/storefront.zip --activate
+      wp theme install /usr/src/urumi/storefront.zip --force --activate
     fi
 
     # ------------------------------------------- THE demo-killer: coming soon

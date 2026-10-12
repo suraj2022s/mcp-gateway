@@ -26,6 +26,7 @@ import { PolicyEngine, isWriteTool, isAlwaysDenied } from './auth/policy.js';
 import { UpstreamManager } from './mcp/upstream.js';
 import { createGatewayMcp } from './mcp/server.js';
 import { createApiRouter } from './http/api.js';
+import { StoreProvisioner } from './stores/provisioner.js';
 import { authenticateMcpRequest, requireAllowedHost, requireAnyAuth } from './http/auth.js';
 import { RateLimiter, rateLimit } from './http/ratelimit.js';
 import { hashPassword } from './auth/password.js';
@@ -39,6 +40,9 @@ const policy = new PolicyEngine();
 const upstreams = new UpstreamManager(cfg, db);
 const agent = new ChatAgent(cfg);
 const limiter = new RateLimiter(cfg.rateLimitPerMinute);
+// Constructed unconditionally so the API can answer 501 rather than 404 when
+// provisioning is off; it does nothing until cfg.stores.enabled is true.
+const storeProvisioner = new StoreProvisioner(cfg, db);
 
 const { handler: mcpHandler, notifyToolsChanged } = createGatewayMcp(cfg, db, upstreams, policy);
 upstreams.setCatalogChangeHandler(() => {
@@ -55,6 +59,16 @@ upstreams.setCatalogChangeHandler(() => {
 async function reloadPolicy(): Promise<void> {
   policy.replace(await db.listPolicies());
 }
+
+// A store reaching ready registers an upstream; deleting one removes it. Either
+// way the aggregated tool list has changed, so re-read it rather than waiting up
+// to a full catalogue interval for the dashboard to catch up.
+storeProvisioner.setChangeHandler(() => {
+  void upstreams
+    .refreshAll()
+    .then(() => notifyToolsChanged())
+    .catch((err) => log.warn('could not refresh after a store change', { err: String(err) }));
+});
 
 /**
  * First-boot seeding.
@@ -327,7 +341,7 @@ app.use(express.json({ limit: '1mb' }));
 
 app.use(
   '/api',
-  createApiRouter({ cfg, db, upstreams, policy, notifyToolsChanged, reloadPolicy }),
+  createApiRouter({ cfg, db, upstreams, policy, notifyToolsChanged, reloadPolicy, stores: storeProvisioner }),
 );
 
 /**
@@ -421,6 +435,12 @@ async function main(): Promise<void> {
   // which stays empty until the upstreams are registered and discovered.
   await seedUpstreams();
   await seed();
+  // Settle any store left mid-provision or mid-teardown by a previous process.
+  // This is the recovery requirement: the row says what the platform believed,
+  // the cluster says what exists, and this resolves the disagreement.
+  await storeProvisioner.reconcile().catch((err) =>
+    log.warn('store reconciliation failed', { err: String(err) }),
+  );
   await reloadPolicy();
 
   // Discover tools once at boot so the dashboard and clients are useful

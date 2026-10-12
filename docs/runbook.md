@@ -27,7 +27,7 @@ Release names decide every object name, so these are the ones to type.
 | WordPress | `store-a` | `deploy/store-a-store-wordpress` |
 | MariaDB | `store-a` | `deploy/store-a-store-mariadb` |
 | Woo MCP server | `store-a` | `deploy/store-a-store-woo-mcp`, Service port 3000 |
-| Bootstrap Job | `store-a` | `job/store-a-store-bootstrap` |
+| Bootstrap Job | `store-a` | `-l app.kubernetes.io/component=bootstrap` (the Job name carries the Helm revision) |
 | Store secrets | `store-a` | `secret/store-a-store-secrets`, `secret/store-a-store-mcp-credentials` |
 | Gateway | `urumi` | `deploy/urumi-platform-gateway` |
 | Postgres | `urumi` | `deploy/urumi-platform-postgres` |
@@ -401,7 +401,7 @@ wrapper, not the cause. Get the cause from the pod.
 
 ```bash
 kubectl -n store-a get pods -l app.kubernetes.io/component=bootstrap
-kubectl -n store-a logs job/store-a-store-bootstrap
+kubectl -n store-a logs -l app.kubernetes.io/component=bootstrap --tail=200
 
 # The field the Job's own message hides:
 kubectl -n store-a get pod -l app.kubernetes.io/component=bootstrap \
@@ -650,7 +650,7 @@ kubectl -n urumi logs deploy/urumi-platform-gateway | grep -E 'revoked api key|r
 
 # The store side.
 kubectl -n store-a logs deploy/store-a-store-woo-mcp | grep 'woo request failed'
-kubectl -n store-a logs job/store-a-store-bootstrap
+kubectl -n store-a logs -l app.kubernetes.io/component=bootstrap --tail=200
 
 # The previous container, after a crash or an OOM kill.
 kubectl -n urumi logs deploy/urumi-platform-gateway --previous

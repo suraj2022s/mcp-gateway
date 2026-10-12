@@ -1,0 +1,137 @@
+{{- if .Values.stores.enabled }}
+{{/*
+RBAC for store provisioning.
+
+READ THIS BEFORE WIDENING IT
+
+Helm 3 has no in-cluster component. `helm install` run from the gateway pod acts
+with exactly this ServiceAccount's permissions and nothing more, so this file IS
+the security boundary for the whole multi-store feature. A chart that asked for
+cluster-admin here would hand every one of those verbs to anyone who found a way
+to run code in the gateway container.
+
+Only created when stores.enabled is true. A deployment that does not provision
+stores does not get a ServiceAccount that can create namespaces, which is the
+reason the feature is off by default rather than merely unused.
+
+WHY A ClusterRole AT ALL
+
+Creating a namespace is a cluster-scoped action; there is no namespaced form of
+it. And the namespace does not exist until the moment it is created, so there is
+nothing to bind a namespaced Role to beforehand. Kubernetes also forbids granting
+permissions you do not hold, so provisioning cannot narrow itself by creating a
+RoleBinding in the new namespace unless it already holds those verbs
+cluster-wide. A ClusterRole is therefore unavoidable; what IS avoidable is a
+wildcard, so the rules below name resources explicitly.
+
+HOW THE RESOURCE LIST WAS DERIVED
+
+Not guessed. From the chart's own rendered output:
+
+  helm template probe charts/store -n probe -f ... \
+    --set resourceQuota.enabled=true --set limitRange.enabled=true \
+    | grep '^kind:' | sort | uniq -c
+
+which gives exactly: NetworkPolicy, Service, Deployment, ConfigMap, Secret,
+PersistentVolumeClaim, ResourceQuota, LimitRange, Job, Ingress. Anything a future
+template adds will fail with a clear RBAC error naming the missing resource,
+which is the correct way for this to break: loudly, not by silently working
+because of a wildcard.
+
+WHAT IS DELIBERATELY ABSENT
+
+  *                     no wildcard verbs, no wildcard resources
+  pods/exec             a shell in any pod in the cluster
+  pods/portforward      a tunnel to any pod, bypassing every NetworkPolicy
+  roles, rolebindings   no granting of further permissions
+  clusterroles, CRDs    no cluster-level escalation
+  nodes, PVs            no node or cluster-storage access
+  serviceaccounts       no minting of identities
+
+`delete` on namespaces is the most dangerous verb present, and it is required:
+teardown has to remove the namespace, because that is what takes the Secrets and
+the PersistentVolumeClaims with it. It is bounded by the application rather than
+by RBAC, which is a real limitation and is written down in the threat model.
+*/}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "platform.fullname" . }}-provisioner
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+  annotations:
+    urumi.dev/purpose: >-
+      Runs helm install/uninstall for provisioned stores. Scoped to the resource
+      types charts/store renders; see charts/platform/templates/rbac.yaml.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "platform.fullname" . }}-provisioner
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+rules:
+  # Namespaces: one per store. `delete` is what teardown needs, `get` is what the
+  # teardown wait polls, and `patch` is used once per store to label the
+  # namespace so the gateway's own egress NetworkPolicy can select it. Helm's
+  # --create-namespace does not label what it creates, and a NetworkPolicy
+  # namespaceSelector cannot match a name prefix, so the label is the only way to
+  # permit egress to store namespaces whose names are not known at template time.
+  - apiGroups: [""]
+    resources: [namespaces]
+    verbs: [get, list, watch, create, patch, delete]
+
+  # The core objects a store is made of. `secrets` covers both the store's own
+  # credentials AND Helm's release state, which Helm stores as a Secret in the
+  # release namespace.
+  - apiGroups: [""]
+    resources:
+      - services
+      - configmaps
+      - secrets
+      - persistentvolumeclaims
+      - resourcequotas
+      - limitranges
+    verbs: [get, list, watch, create, update, patch, delete]
+
+  # Read-only on pods and events. `helm --wait` polls pod status to decide a
+  # release is ready, and events are what make a failure diagnosable. No create,
+  # no delete, and emphatically no exec or portforward.
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [get, list, watch]
+
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, create, update, patch, delete]
+
+  # replicasets read-only: helm --wait walks from a Deployment to its ReplicaSet
+  # to decide whether a rollout finished.
+  - apiGroups: [apps]
+    resources: [replicasets]
+    verbs: [get, list, watch]
+
+  # The WordPress bootstrap Job, and its pods.
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [get, list, watch, create, update, patch, delete]
+
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "platform.fullname" . }}-provisioner
+  labels:
+    {{- include "platform.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "platform.fullname" . }}-provisioner
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "platform.fullname" . }}-provisioner
+    namespace: {{ .Release.Namespace }}
+{{- end }}

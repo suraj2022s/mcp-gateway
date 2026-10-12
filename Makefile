@@ -103,7 +103,9 @@ store-up: ## Install or upgrade the store (WordPress + MariaDB + woo-mcp)
 
 .PHONY: store-logs
 store-logs: ## Follow the bootstrap Job logs
-	kubectl -n $(STORE_NS) logs -f job/$(STORE_RELEASE)-store-bootstrap
+	# Selected by label, not by name: the Job name carries the Helm release
+	# revision so that each upgrade gets a fresh, mutable Job.
+	kubectl -n $(STORE_NS) logs -f -l app.kubernetes.io/component=bootstrap --tail=200
 
 .PHONY: store-down
 store-down: ## Uninstall the store (PVCs and Secrets are kept by policy)
@@ -145,6 +147,10 @@ verify: ## Run the end-to-end assertions against the live cluster
 .PHONY: check-docs
 check-docs: ## Check the traceability key still matches verify-e2e.sh
 	python3 scripts/check-traceability.py
+
+.PHONY: check-brief
+check-brief: ## Audit every deliverable the assignment brief names (needs a live cluster)
+	bash scripts/check-brief.sh
 
 .PHONY: check-manifests
 check-manifests: ## Assert probes, limits, non-root and Secret use in every rendered manifest

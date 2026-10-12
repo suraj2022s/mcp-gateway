@@ -152,6 +152,40 @@ spec:
             matchLabels:
               app.kubernetes.io/component: woo-mcp
     {{- end }}
+{{- if .Values.stores.enabled }}
+    # The Kubernetes API server, for provisioning.
+    #
+    # Needed as its own rule because the public-HTTPS rule below excludes RFC1918
+    # ranges, and the API server lives on a private ClusterIP. Without this the
+    # pod resolves the API server and then times out, which looks like an RBAC
+    # problem and is not.
+    #
+    # Every CIDR the API server may be reached through, because a NetworkPolicy
+    # ipBlock is matched against the POST-DNAT destination: a connection to the
+    # kubernetes Service ClusterIP is judged against the node address behind it.
+    # Allowing only the service CIDR fails with "Kubernetes cluster unreachable"
+    # while every unrestricted pod reaches the API normally.
+    - to:
+    {{- range .Values.networkPolicy.apiServerCidrs }}
+        - ipBlock:
+            cidr: {{ . | quote }}
+    {{- end }}
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 6443
+          protocol: TCP
+    # Every store namespace this gateway provisions, so a newly created store's
+    # MCP server is reachable without editing storeNamespaces by hand. Scoped by
+    # label rather than by name, because the names are not known in advance.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: urumi-store
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/component: woo-mcp
+{{- end }}
     # Public HTTPS for the LLM provider and any remote upstream an admin adds.
     # Private ranges are excluded here as well as in the application's SSRF
     # guard: defence in depth, so a bug in one does not expose the other.

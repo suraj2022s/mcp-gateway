@@ -184,6 +184,57 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_token_idx ON sessions (token_hash);
 
+-- Provisioned stores (the multi-store bonus).
+--
+-- One row per store, which is one Helm release of charts/store in its own
+-- namespace. The row is the source of truth for what the platform BELIEVES; the
+-- cluster is the source of truth for what exists. The reconciler on boot is what
+-- settles a disagreement between them, which is how a provisioner that was
+-- killed mid-install recovers.
+--
+-- `slug` is the hard constraint and the reason this table is small. It becomes
+-- the store's namespace, its Helm release name, its Ingress hostname label AND
+-- its MCP tool prefix, so it has to satisfy the tool-name grammar in
+-- src/mcp/naming.ts (no underscores, 2-20 chars) as well as RFC 1123. Validated
+-- in the API before it ever reaches here, and immutable afterwards: renaming a
+-- store would rename every tool an agent has already learned.
+--
+-- The status values are a deliberate state machine, not free text:
+--
+--   provisioning -> ready        the Helm release installed and the MCP server registered
+--   provisioning -> failed       install failed, or the provisioning timeout elapsed
+--   ready        -> deleting     teardown started
+--   deleting     -> (row gone)   namespace, volumes, Secrets and registration all removed
+--   deleting     -> failed       teardown failed, so the row stays visible rather than leaking silently
+--
+-- A store is never silently forgotten: a failed teardown keeps its row and its
+-- error, because an orphaned namespace nobody can see is worse than a visible
+-- failure.
+CREATE TABLE IF NOT EXISTS stores (
+  id            TEXT PRIMARY KEY,
+  slug          TEXT NOT NULL UNIQUE,
+  name          TEXT NOT NULL,
+  namespace     TEXT NOT NULL UNIQUE,
+  host          TEXT NOT NULL,
+  status        TEXT NOT NULL CHECK (status IN ('provisioning', 'ready', 'failed', 'deleting')),
+  status_reason TEXT,
+  -- Who asked for it, so a per-user ceiling is enforceable and a store outlives
+  -- neither its owner's account nor the audit trail of who created it.
+  owner_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  owner_email   TEXT,
+  -- The upstream row this store's MCP server was registered as. Nullable
+  -- because it does not exist until the release is up, and ON DELETE SET NULL so
+  -- removing the registration by hand does not orphan the store row.
+  upstream_id   TEXT REFERENCES upstream_servers(id) ON DELETE SET NULL,
+  -- When provisioning started, so the timeout is enforced against the clock
+  -- rather than against a timer that dies with the process.
+  started_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS stores_status_idx ON stores (status);
+CREATE INDEX IF NOT EXISTS stores_owner_idx  ON stores (owner_user_id);
+
 -- Applied idempotently on every boot, so an existing deployment picks up
 -- columns added after it was first installed.
 ALTER TABLE tool_catalog ADD COLUMN IF NOT EXISTS previous_description TEXT;

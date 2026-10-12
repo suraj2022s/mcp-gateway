@@ -227,19 +227,53 @@ by hand.
 
 ---
 
+## 6b. The multi-store bonus
+
+Implemented and verified by hand on the live cluster, not by `make verify`; see
+section 7 for why. Each row is the brief's own wording.
+
+| Requirement | Where it is | How it was shown |
+| --- | --- | --- |
+| Create and delete stores from the dashboard | [Stores.tsx](../services/dashboard/src/views/Stores.tsx); `GET/POST /api/stores`, `DELETE /api/stores/:id` in [api.ts](../services/gateway/src/http/api.ts) | a store created from the form reached Ready in ~90 s; deleting it removed everything in 24 s |
+| Status Provisioning / Ready / Failed, URL and created time | the `stores` table's state machine in [schema.sql](../services/gateway/src/db/schema.sql); `storeView()` | all four states observed, including Failed with a reason on a provisioning timeout |
+| Several stores at once | `KeyedLock` in [provisioner.ts](../services/gateway/src/stores/provisioner.ts) | unit tested: same store serialised, different stores parallel. Helm takes no lock of its own, so this is the caller's job |
+| Kubernetes-native, own namespace, database, Secrets, volumes, Ingress host | `helm upgrade --install` of **the same `charts/store`**, shipped in the gateway image | `kubectl -n store-bee get pods,pvc,secret,ingress` showed its own of each |
+| Automatic MCP registration | `install()` creates the upstream row when the release is up | `bee` appeared as Connected with no manual step |
+| Tool names say which store | the store slug **is** its MCP slug | tools appeared as `bee__list_orders`, `bee__create_product`, … |
+| Clean teardown | `uninstall()`: registration, then release, then namespace | tools 5 → 0, registration gone, namespace NotFound, 0 volumes left |
+| Isolation, shown with NetworkPolicies | the chart's per-namespace policies | store-bee's MCP pod blocked from store-a's database **and** WordPress |
+| ResourceQuota and LimitRange per namespace | [guardrails.yaml](../charts/store/templates/guardrails.yaml), enabled for provisioned stores | both present in `store-bee`; the first store leaves them off deliberately |
+| A maximum number of stores per user | `stores.maxPerUser`, counted in `countStoresByOwner` | 409 with the limit named in the message |
+| A provisioning timeout | `stores.timeoutMs`, enforced against the stored `started_at` | observed firing: a store failed with "exceeded the 900s provisioning timeout" |
+| Creating a store is safe to retry | `helm upgrade --install`, plus secrets derived rather than random | a retry after a failure converged; derivation is unit tested |
+| A provisioner restart completes or fails cleanly | `reconcile()` on boot | the gateway was killed mid-provision; it resumed and the store reached Ready 60 s later |
+| **The bonus test:** compare today's orders across two stores, then delete one | the agent, unchanged | one prompt used `woo__list_orders` and `bee__list_orders`; after deletion the agent could no longer reach it |
+
+Four bugs were found doing this, three of them unreachable by normal use. They
+are listed in [STATUS.md](../STATUS.md) and the reasoning is in
+[docs/testing.md](testing.md).
+
+The security cost of the feature is a ClusterRole that can create and delete
+namespaces, which is why it is off by default. Its exact verbs, what is
+deliberately withheld, and the blast radius if the gateway is compromised are in
+[docs/threat-model.md](threat-model.md) section 5b.
+
+---
+
 ## 7. Not done
 
 | Item | State |
 |---|---|
 | Deployment on a real VPS | **NOT DONE.** `deploy/values-prod.yaml`, `deploy/values-platform-prod.yaml`, `scripts/vps-install.sh`, `deploy/cert-manager-issuer.yaml` and [docs/production.md](production.md) exist, and both charts render against the production values. None of it has been run on a VPS, and no public URL or TLS certificate exists |
-| Multi-store bonus | **NOT DONE.** The store chart is already per-release and per-namespace, which is the structural half; nothing provisions or lists stores |
 | Agent eval harness | **NOT DONE.** `scripts/evals/` is an empty directory. Planned in PLAN.md §12.2 |
 | Demo video | **NOT RECORDED.** The script is written: [docs/demo-script.md](demo-script.md) |
 | Admin unmasking of customer PII through the gateway | **NOT DONE.** See section 2 |
 | Confirmation before consequential agent writes | **NOT DONE.** See section 5 |
 | Cluster-wide rate limiting | **NOT DONE.** Per replica only; the consequence is stated in the production values |
 | Cross-replica `tools/list_changed` | **NOT DONE.** In-process event bus; stale list, never a wrong answer |
-| Upstream `tools/list_changed` subscription | **NOT DONE.** Catalogue refreshes on boot, recovery and admin save |
+| Upstream `tools/list_changed` subscription | **NOT DONE.** Catalogue refreshes on boot, recovery, admin save and a 5-minute loop |
+| An automated assertion for store provisioning | **NOT DONE.** Covered by unit tests and the walkthrough in [docs/demo-script.md](demo-script.md) §10b. Creating a store costs minutes and leaves a namespace behind on failure, so `make verify` does not do it |
+| Two stores provisioning simultaneously, for real | **NOT DONE.** The keyed lock that permits it is unit tested; the cluster case has not been run |
 | Metrics endpoint | **NOT DONE.** `/healthz` and `/readyz` plus structured logs; no Prometheus endpoint |
 | Automated backups | **NOT DONE.** The `pg_dump` and `mariadb-dump` commands are in [docs/production.md](production.md); nothing schedules them |
 | Outbound email from the store | **BROKEN BY OMISSION.** No sendmail in the container, so WooCommerce records "Could not instantiate mail function" in the order notes. Mailpit would fix it |
