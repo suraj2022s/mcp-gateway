@@ -141,6 +141,10 @@ images: ## Build all images and import them into the k3d cluster
 verify: ## Run the end-to-end assertions against the live cluster
 	bash scripts/verify-e2e.sh
 
+.PHONY: check-docs
+check-docs: ## Check the traceability key still matches verify-e2e.sh
+	python3 scripts/check-traceability.py
+
 .PHONY: fix-mtu
 fix-mtu: ## Repair cluster egress on a low-MTU network (hotspot, VPN); needs root in WSL
 	bash scripts/fix-low-mtu-network.sh --probe-only

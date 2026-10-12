@@ -11,7 +11,7 @@ thing is unproven, it says so.
 make verify          # scripts/verify-e2e.sh
 ```
 
-Latest run: **28 passed, 0 failed** against a live k3d cluster running the same
+Latest run: **29 passed, 0 failed** against a live k3d cluster running the same
 k3s version as the VPS target (v1.37.1).
 
 | Area | What passes |

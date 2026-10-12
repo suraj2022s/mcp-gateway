@@ -12,7 +12,7 @@ make bootstrap && make cluster-up && make images && make store-up && make platfo
 ```
 
 The last command asserts every requirement against the live cluster and prints a
-pass/fail table. The current result is **28 passed, 0 failed**.
+pass/fail table. The current result is **29 passed, 0 failed**.
 
 ---
 
@@ -40,6 +40,10 @@ Start with whichever matches what you want to check.
 | [runbook](docs/runbook.md) | Operating it: what breaks, how it looks when it breaks, and what to do. |
 | [production and VPS](docs/production.md) | The same charts on a k3s VPS, with TLS. |
 | [demo script](docs/demo-script.md) | The walkthrough, in order, with the commands. |
+
+The brief's list of attempted bonus and stand-out items, with what is only
+partly done and what was skipped, is in [Bonus and stand-out
+items](#bonus-and-stand-out-items) below.
 
 [STATUS.md](STATUS.md) is the honest status, including what is **not** done.
 
@@ -256,6 +260,94 @@ bundles the same Traefik that k3d does, which is the reason one set of plain
 
 ---
 
+## Bonus and stand-out items
+
+The brief asks for a list of which optional items were attempted and where to
+find them. This is that list, including the four that were not attempted and the
+places where an item is only partly done.
+
+### Attempted
+
+**1. Production-like VPS deployment.** The same two charts, driven by
+[deploy/values-prod.yaml](deploy/values-prod.yaml) and
+[deploy/values-platform-prod.yaml](deploy/values-platform-prod.yaml), with
+[scripts/vps-install.sh](scripts/vps-install.sh) to install k3s and
+[deploy/cert-manager-issuer.yaml](deploy/cert-manager-issuer.yaml) for TLS.
+What changes between local and VPS is documented in
+[docs/production.md](docs/production.md). Both charts lint and render cleanly
+against the production values, which `make lint` checks. The charts have not
+been applied to a real VPS, so treat this as prepared and verified by rendering
+rather than demonstrated running.
+
+**2. Tool permissions.** Per-role and per-user policy in
+[services/gateway/src/auth/policy.ts](services/gateway/src/auth/policy.ts).
+A denied tool is both hidden from `tools/list` and refused if called directly,
+which matters because an MCP client caches the list: `visibleTools(role)` in
+[services/gateway/src/mcp/server.ts](services/gateway/src/mcp/server.ts) is used
+for the listing and again for the call. The end-to-end suite asserts both, and
+asserts that the refusal is recorded as `denied` in the audit log rather than
+silently dropped.
+
+**6. Security hardening.** The largest of these.
+- **SSRF.** An admin-supplied upstream URL is checked by
+  [services/gateway/src/mcp/ssrf.ts](services/gateway/src/mcp/ssrf.ts). It is an
+  allowlist rather than a private-IP blocklist, because this product's own
+  upstreams *are* private cluster addresses, so a blanket block would forbid the
+  main use case.
+- **Default-deny NetworkPolicies**, in both charts, with
+  [scripts/netpol-proof.sh](scripts/netpol-proof.sh) demonstrating the store's
+  MCP server is unreachable from an unrelated namespace. The script also states
+  what it does *not* cover.
+- **Non-root containers**, with one honest exception: the gateway, dashboard,
+  Postgres, MariaDB, the Woo MCP server and the extra upstreams all run as a
+  non-root uid, but **WordPress runs as uid 0** because the official image's
+  entrypoint fixes permissions on its content volume before dropping to
+  `www-data` for request handling.
+- **Upstream credentials encrypted at rest** with AES-256-GCM in
+  [services/gateway/src/crypto/secretbox.ts](services/gateway/src/crypto/secretbox.ts),
+  and never returned to the browser or to an MCP client.
+- **Least-privilege RBAC** is *not applicable* here, which is itself a design
+  choice: no component talks to the Kubernetes API, so none has a ServiceAccount
+  token worth stealing. The bonus provisioning section is what would have
+  required it.
+
+**9. Upgrades and rollback.** The `helm upgrade` and `helm rollback` commands for
+the store and the platform, with the caveat that a rollback restores manifests
+and not data, are in [docs/demo-script.md](docs/demo-script.md) section 11 and
+[docs/production.md](docs/production.md).
+
+### Partly done
+
+**7. Scaling.** Per-key rate limiting is implemented and configurable
+(`gateway.rateLimitPerMinute`). The gateway's replica count is a values field and
+the design is replica-safe, since the negotiated protocol era and the tool
+catalog live in Postgres rather than in process memory. But only one replica is
+ever run, and **multiple replicas are not demonstrated**, so the claim is
+untested.
+
+**8. Observability.** Failures are classified rather than generic: every upstream
+carries a `status_reason` that the dashboard shows, errors are classified by code
+and status rather than by `instanceof`, and the audit log records duration and
+outcome per call. There is **no metrics endpoint**, so there is nothing to scrape
+for tool-call rate, error rate or latency percentiles.
+
+### Not attempted
+
+- **The multi-store provisioning bonus.** The brief says a working core is worth
+  more than an unfinished bonus, and this one is the largest item in the
+  document: a controller, per-store namespaces, quotas, retry-safe provisioning
+  and clean teardown. Depth on the core and on security hardening was the
+  deliberate trade.
+- **3. OAuth on the gateway.** API keys are hashed, revocable and per-user, which
+  meets the mandatory requirement; the browser-login flow from the MCP
+  authorization specification is not implemented.
+- **4. Handling many tools.** With four upstreams and 31 tools, a search-then-execute
+  indirection would have been a solution to a problem this deployment does not
+  have yet. The tool list *is* already filtered per role, which reduces it.
+- **5. Hosted MCP servers by container image.** Admins add servers by URL only.
+
+---
+
 ## Repository layout
 
 ```
@@ -278,7 +370,7 @@ docs/                  traceability, system design, MCP internals, threat
 ## Tests
 
 ```bash
-make verify                                    # 28 assertions against the live cluster
+make verify                                    # 29 assertions against the live cluster
 cd services/gateway  && npm test               # 56 unit tests
 cd services/woo-mcp  && npm test               # 15 unit tests
 cd services/dashboard && npx tsc --noEmit      # typecheck

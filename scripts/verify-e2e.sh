@@ -470,6 +470,58 @@ print('%s|%s' % (slugs, why))
     bad "two-upstream prompt via the agent" "only used: ${CROSSTOOLS:-none} | ${CROSSWHY}"
   fi
 
+  # The definition of done asks specifically for this: "Ask the agent to create a
+  # product with a name and price. The product appears on the storefront." It is
+  # the agent's only WRITE path, and it is checked end to end rather than by
+  # trusting the tool's own reply: the product is looked for in public storefront
+  # HTML, fetched with no cookie, which is the same thing a visitor would see.
+  #
+  # Run as the admin, because create_product is a write tool and the member role
+  # is denied it. That denial is asserted separately against user B.
+  PNAME="Verify Widget $(date +%s)"
+  PMADE="$(API_TIMEOUT=180 api POST /api/chat "$(python3 -c "
+import json, sys
+print(json.dumps({'message': 'Create a product named \"%s\" priced at 249. Then confirm it was created.' % sys.argv[1]}))
+" "$PNAME")")"
+  PTOOLS="$(python3 -c "
+import sys, json
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except Exception:
+    print('|could not parse the chat response'); raise SystemExit
+tools = ','.join(i['tool'] for i in d.get('invocations', [])) or 'none'
+why = ' '.join((d.get('reply') or '').split())[:200] or '(empty reply)'
+print('%s|%s' % (tools, why))
+" <<<"$PMADE")"
+  PTOOLS_USED="${PTOOLS%%|*}"
+  PWHY="${PTOOLS#*|}"
+
+  if [[ "$PTOOLS_USED" == *woo__create_product* ]]; then
+    # WooCommerce's product search is a public page, so this proves the product
+    # is really published rather than merely created.
+    PQ="$(python3 -c "import urllib.parse,sys; print(urllib.parse.quote_plus(sys.argv[1]))" "$PNAME")"
+    FOUND=""
+    # -L matters: WordPress answers a product search that matches exactly one
+    # item with a 302 to that product's permalink, so without following the
+    # redirect the body is empty and the check fails on a product that is
+    # actually live. Following it works for both cases, a redirect to the single
+    # product and a listing page with several matches.
+    for _ in 1 2 3 4 5 6; do
+      SHTML="$(curl -sL -m 25 -H "Host: ${STORE_HOST}" "${TRAEFIK}/?s=${PQ}&post_type=product")"
+      if grep -qF "$PNAME" <<<"$SHTML"; then FOUND=yes; break; fi
+      sleep 2
+    done
+    if [[ -n "$FOUND" ]]; then
+      ok "the agent created a product and it is live on the storefront (${PNAME})"
+    else
+      bad "agent-created product on the storefront" \
+        "the agent called woo__create_product but '${PNAME}' is not in public storefront search HTML"
+    fi
+  else
+    bad "agent creates a product" "tools used: ${PTOOLS_USED} | ${PWHY}"
+  fi
+
   # Its calls must be attributable, which is the whole point of the agent
   # connecting as the user rather than as itself.
   CHAT_AUDIT="$(api GET '/api/audit?limit=200' | python3 -c "

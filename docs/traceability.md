@@ -13,13 +13,13 @@ Three kinds of evidence, in descending order of strength:
 
 - **E*n*** — assertion *n* of `scripts/verify-e2e.sh`, which runs against the
   live cluster. The key below gives each one's exact label and line. Current
-  result: **28 passed, 0 failed**.
+  result: **29 passed, 0 failed**.
 - **A named unit test** — quoted exactly, so `--test-name-pattern` finds it.
   71 tests pass: 51 in `services/gateway/test/`, 15 in `services/woo-mcp/test/`.
 - **A command** — something a reviewer can run to see the thing for themselves.
 
 ```bash
-make verify                                   # the 28 assertions (needs a live cluster)
+make verify                                   # the 29 assertions (needs a live cluster)
 cd services/gateway && npm test               # 51 tests
 cd services/woo-mcp && npm test               # 15 tests
 make lint                                     # helm lint + render both charts
@@ -30,11 +30,21 @@ cd services/gateway && node --test --experimental-strip-types \
   --test-name-pattern 'identical tool names on different servers do not collide' test/*.test.ts
 ```
 
-## Key to the 28 assertions
+## Key to the 29 assertions
 
 In script order, with the label exactly as the script prints it. There are
 deliberately no line numbers here: they went stale the moment an assertion was
 inserted, whereas the label is stable and greppable.
+
+The numbering has one failure mode worth stating, because it already happened
+once. Inserting an assertion renumbers every later one, and this table was
+regenerated from the script without the references in the sections below being
+moved with it, so for a while everything from E12 up pointed two assertions too
+low. A reader checking "revoking a key takes effect at once" was sent to the
+environment-dumping refusal. Both are regenerated together now, by
+`scratchpad/fix_traceability.py` in the session that added the 29th assertion,
+and the check for it is cheap: pick three rows at random and confirm the label
+you land on is about the thing the row claims.
 
 ```bash
 grep -n 'ok "storefront returns 200' scripts/verify-e2e.sh
@@ -62,14 +72,15 @@ grep -n 'ok "storefront returns 200' scripts/verify-e2e.sh
 | E18 | with one upstream pod deleted, a tool call to a DIFFERENT server still succeeded |
 | E19 | the chat agent answered by calling ${TOOLS}, acting as ${ACTING} |
 | E20 | one prompt made the agent use two different upstreams (${CROSSTOOLS}) |
-| E21 | the agent's ${N_CHAT} calls are in the audit log as actor 'chat', attributed to ${CHAT_WHO} |
-| E22 | the dashboard is served at the platform host |
-| E23 | /api and /mcp on the same host reach the gateway and refuse anonymous callers (401, 401) |
-| E24 | the store's MCP server is NOT reachable from an unrelated namespace (curl code '${PROBE:-000}') |
-| E25 | the store's MCP server has no Ingress and no NodePort |
-| E26 | the audit log holds ${A_TOTAL} entries, ${A_USERB} attributed to user B (outcomes: ${A_OUTCOMES}) |
-| E27 | refused calls are recorded as 'denied', so an attempt is auditable, not just a success |
-| E28 | the audit log stores an argument digest, not raw arguments, so it is not a second copy of customer data |
+| E21 | the agent created a product and it is live on the storefront (${PNAME}) |
+| E22 | the agent's ${N_CHAT} calls are in the audit log as actor 'chat', attributed to ${CHAT_WHO} |
+| E23 | the dashboard is served at the platform host |
+| E24 | /api and /mcp on the same host reach the gateway and refuse anonymous callers (401, 401) |
+| E25 | the store's MCP server is NOT reachable from an unrelated namespace (curl code '${PROBE:-000}') |
+| E26 | the store's MCP server has no Ingress and no NodePort |
+| E27 | the audit log holds ${A_TOTAL} entries, ${A_USERB} attributed to user B (outcomes: ${A_OUTCOMES}) |
+| E28 | refused calls are recorded as 'denied', so an attempt is auditable, not just a success |
+| E29 | the audit log stores an argument digest, not raw arguments, so it is not a second copy of customer data |
 
 ## 1. Kubernetes and Helm
 
@@ -81,14 +92,14 @@ grep -n 'ok "storefront returns 200' scripts/verify-e2e.sh
 | Readiness and liveness probes on every workload | each template; gateway `charts/platform/templates/gateway.yaml` lines 169–182 | `kubectl get pods -A -l app.kubernetes.io/part-of=urumi-platform -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .spec.containers[*]}{.name}={.readinessProbe.httpGet.path}{.readinessProbe.exec.command}{" "}{end}{"\n"}{end}'` — an empty value means a container has none |
 | Resource requests and limits on every workload | `charts/*/values.yaml`, `deploy/values-*.yaml` | `kubectl get pods -A -l app.kubernetes.io/part-of=urumi-platform -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .spec.containers[*]}{.name}={.resources.limits.memory}{" "}{end}{"\n"}{end}'` |
 | Persistent storage for store data | PVCs in `wordpress.yaml` (`wp-content` only), `mariadb.yaml`, `charts/platform/templates/postgres.yaml`; all annotated `helm.sh/resource-policy: keep` | `kubectl get pvc -A`; `make store-down` then `make store-up` keeps the data |
-| One public surface, path-routed | `charts/store/templates/ingress.yaml`, `charts/platform/templates/ingress.yaml` (`/mcp`, `/api`, then `/`) | E20, E21 |
-| MCP servers internal-only | ClusterIP Services with no Ingress or NodePort, plus `charts/store/templates/networkpolicy.yaml` | E22, E23; `make netpol-proof` |
-| Default-deny NetworkPolicy, then minimum pinholes | `charts/store/templates/networkpolicy.yaml`, `charts/platform/templates/networkpolicy.yaml` | E22; `make netpol-proof`; `kubectl -n store-a get networkpolicy` |
+| One public surface, path-routed | `charts/store/templates/ingress.yaml`, `charts/platform/templates/ingress.yaml` (`/mcp`, `/api`, then `/`) | E23, E24 |
+| MCP servers internal-only | ClusterIP Services with no Ingress or NodePort, plus `charts/store/templates/networkpolicy.yaml` | E25, E26; `make netpol-proof` |
+| Default-deny NetworkPolicy, then minimum pinholes | `charts/store/templates/networkpolicy.yaml`, `charts/platform/templates/networkpolicy.yaml` | E25; `make netpol-proof`; `kubectl -n store-a get networkpolicy` |
 | No hardcoded secrets | `make bootstrap` writes gitignored `deploy/values-secrets.yaml`; `store.requireSecrets` / `platform.requireSecrets` in `_helpers.tpl` fail the render; `required()` in `services/gateway/src/config.ts` refuses placeholders at boot | E7; `grep -rn 'REPLACE_ME' deploy/values-secrets.yaml.example`; `helm template charts/platform -n urumi` with no secrets file fails naming the key |
 | Namespace guardrails | `charts/store/templates/guardrails.yaml` (ResourceQuota, LimitRange) | `kubectl -n store-a get resourcequota,limitrange` |
 | Same charts to a production VPS, configuration only | `deploy/values-prod.yaml`, `deploy/values-platform-prod.yaml`, `deploy/cert-manager-issuer.yaml`, `scripts/vps-install.sh`, [docs/production.md](production.md) | `helm template store-a charts/store -n store-a -f deploy/values-prod.yaml -f <secrets> --set store.host=shop.example.com` renders 25 documents. **Never run on a real VPS** — see Not done |
 | Store bootstrap is idempotent and re-runnable | `charts/store/templates/bootstrap-job.yaml` (`hook-delete-policy: before-hook-creation`), `bootstrap-configmap.yaml` (every step guarded) | run `make store-up` twice, then E1–E3 |
-| Pod failure does not take the system down | stateless gateway and MCP servers; `charts/platform/templates/gateway.yaml` probe split | E16 |
+| Pod failure does not take the system down | stateless gateway and MCP servers; `charts/platform/templates/gateway.yaml` probe split | E18 |
 
 Known exception, stated rather than hidden: the WordPress container serves as
 uid 33 but Apache starts as root to bind port 80. Every other workload sets
@@ -105,7 +116,7 @@ uid 33 but Apache starts as root to bind port 80. Every other workload sets
 | Speaks MCP over Streamable HTTP | `services/woo-mcp/src/index.ts` (`createMcpHandler`, stateless per request) | E4 (it connects), E8 (its tools are listed), E10 (a tool call answers) |
 | Both protocol revisions from one endpoint | `services/woo-mcp/src/index.ts`; SDK `@modelcontextprotocol/server` 2.3.1 | E5 (gateway sees both eras in use); for woo specifically: `kubectl -n urumi exec deploy/urumi-platform-postgres -- psql -U urumi -d urumi -c 'select slug, protocol_era from upstream_servers;'` → `woo` is `modern` |
 | Exposes products as tools | `services/woo-mcp/src/tools/index.ts` — `list_products` (line 146), `create_product` (222) | E8; `GET /api/tools` |
-| Exposes orders as tools | same file — `list_orders` (290), `get_order` (427), `update_order_status` (504) | E10, E12 |
+| Exposes orders as tools | same file — `list_orders` (290), `get_order` (427), `update_order_status` (504) | E10, E14 |
 | Reads orders correctly under HPOS | `services/woo-mcp/src/woo/client.ts` — WooCommerce REST v3 only, never SQL | E10 returns a real order; no database driver in `package.json` |
 | "Today" is the store's day, not UTC | `services/woo-mcp/src/woo/time.ts`; sent with `dates_are_gmt=true` and explicit statuses | E10 (window reported as `Asia/Kolkata`, from `2026-10-10T18:30Z`), plus `time.test.ts`: `'today in IST starts at 18:30 UTC the previous day'`, `'an order placed at 00:30 IST belongs to that IST day, not the previous UTC day'`, `'an order placed at 23:45 IST is still today, though it is tomorrow in UTC'`, `'a DST zone shifts its offset across the transition'`, `'half-hour and 45-minute offsets are handled'` |
 | Authenticates to WooCommerce without hardcoded credentials | Application Password in `secret/store-a-store-mcp-credentials`, generated by `make bootstrap`, registered by the Job's `register-app-password.php`, read as env by `charts/store/templates/woo-mcp.yaml` | the Job's `verify-rest.php` fails the install if auth does not work; E10 exercises the path end to end |
@@ -122,13 +133,13 @@ uid 33 but Apache starts as root to bind port 80. Every other workload sets
 |---|---|---|
 | One MCP endpoint aggregating every registered server | `services/gateway/src/mcp/server.ts`, `services/gateway/src/index.ts` (`POST /mcp`) | E8 (31 tools from 4 servers, one URL, one key) |
 | At least three upstream servers | `charts/platform/templates/upstreams.yaml` (fx, everything-a, everything-b) plus the store's woo-mcp | E4 names the slugs |
-| Register, edit, disable and remove servers | `services/gateway/src/http/api.ts` — `POST /servers` (190), `PATCH /servers/:id` (252), `DELETE /servers/:id` (318); UI in `services/dashboard/src/views/Servers.tsx` | E14, E15 |
+| Register, edit, disable and remove servers | `services/gateway/src/http/api.ts` — `POST /servers` (190), `PATCH /servers/:id` (252), `DELETE /servers/:id` (318); UI in `services/dashboard/src/views/Servers.tsx` | E16, E17 |
 | Live status: Connected / Unreachable / Disabled, with a reason | `services/gateway/src/mcp/upstream.ts` (`probe`, `describeUpstreamError`); surfaced as `status` and `statusReason` by `GET /api/servers` | E4; reason strings tabulated in [docs/runbook.md](runbook.md) |
 | Three-strike health, so one blip does not flap | `probe()` + `UNHEALTHY_THRESHOLD` (3) and `HEALTH_INTERVAL_MS` (30 s) | `kubectl -n urumi logs deploy/urumi-platform-gateway \| grep 'upstream marked unreachable'` shows `failures` |
 | List the tools each server exposes | `GET /api/servers` (tools per server) and `GET /api/tools`; `Servers.tsx` | E8; open the Servers view |
 | Route a call to the right upstream | exact-match `Map` lookup in `services/gateway/src/mcp/server.ts`; never a parse of the exposed name | E10, E11; `naming.test.ts`: `'display parsing splits on the FIRST separator'` |
 | Two servers may expose the same tool name | `services/gateway/src/mcp/naming.ts` — `<slug>__<tool>`, slug grammar forbids `_` | E6 (`everything-a__echo` and `everything-b__echo` coexist), plus `naming.test.ts`: `'identical tool names on different servers do not collide'`, `'slug grammar forbids underscores, which is what makes the separator unambiguous'`, `'two upstream names that sanitise alike still get distinct exposed names'`, `'an overlong name is truncated with a deterministic hash, not silently cut'`, `'every generated name fits what Anthropic and OpenAI accept'`, `'a dot in an upstream tool name never reaches the exposed name'` |
-| A dead upstream does not break the others | `tools/list` served from the Postgres catalogue; `Promise.allSettled` fan-out; readiness ignores upstream health | E16; `charts/platform/templates/gateway.yaml` probe comment |
+| A dead upstream does not break the others | `tools/list` served from the Postgres catalogue; `Promise.allSettled` fan-out; readiness ignores upstream health | E18; `charts/platform/templates/gateway.yaml` probe comment |
 | Per-user API keys for external clients | `services/gateway/src/auth/keys.ts`; `POST /api/keys` (413), plaintext returned once | E8 uses a minted key; `security.test.ts`: `'a generated key verifies against its stored hash and nothing else'`, `'the stored hash does not contain the key'`, `'a different pepper produces a different hash for the same key'`, `'the lookup prefix is derivable from the presented key'`, `'hashesEqual rejects malformed input instead of comparing empty buffers'` |
 | Keys are not recoverable from the database | HMAC-SHA256 with a pepper from a Kubernetes Secret, not bcrypt | same tests; rationale in the header comment of `keys.ts` |
 | Upstream credentials encrypted at rest and write-only | `services/gateway/src/crypto/secretbox.ts` (AES-256-GCM); `describeSecret` used by `GET /api/servers` | E7, plus `security.test.ts`: `'a credential round-trips through encryption'`, `'each encryption uses a fresh nonce, so ciphertexts differ'`, `'the wrong key cannot decrypt'`, `'a tampered ciphertext is rejected rather than silently altered'`, `'describeSecret never returns the secret itself'`, `'an absent credential describes as unset'` |
@@ -139,7 +150,7 @@ uid 33 but Apache starts as root to bind port 80. Every other workload sets
 | Per-key rate limiting | `services/gateway/src/http/ratelimit.ts` | **No test and no e2e assertion.** In-process fixed window; with N replicas the effective limit is N times `rateLimitPerMinute`, stated in `deploy/values-platform-prod.yaml` and the module header |
 | Host header validation | `requireAllowedHost` in `services/gateway/src/http/auth.ts` (421 on mismatch) | `grep -n allowedHosts deploy/values-platform-prod.yaml` — pinned in production, empty locally because Traefik already matches the host |
 | `tools/list` is spec-correct for the 2026 revision | `services/gateway/src/mcp/server.ts` (`cacheScope`, `ttlMs`) | E9 |
-| Live `tools/list_changed` on admin changes | `notifyToolsChanged` in `server.ts`, called from the API handlers | E14 asserts the *effect* (tools gone from the list). The push itself is not asserted. With more than one replica only the replica holding a client's `subscriptions/listen` stream notifies it, because the event bus is in-process — a stale list, never a wrong answer, since E15 shows the call is refused anyway. A Postgres `LISTEN/NOTIFY` bus is **NOT DONE** |
+| Live `tools/list_changed` on admin changes | `notifyToolsChanged` in `server.ts`, called from the API handlers | E16 asserts the *effect* (tools gone from the list). The push itself is not asserted. With more than one replica only the replica holding a client's `subscriptions/listen` stream notifies it, because the event bus is in-process — a stale list, never a wrong answer, since E17 shows the call is refused anyway. A Postgres `LISTEN/NOTIFY` bus is **NOT DONE** |
 | Upstream-initiated `tools/list_changed` is followed | — | **NOT DONE.** The gateway refreshes a catalogue at boot, on recovery, and when an admin saves a server (`PATCH /api/servers/:id` triggers probe + refresh). It does not subscribe to upstream notifications |
 
 ---
@@ -150,17 +161,17 @@ uid 33 but Apache starts as root to bind port 80. Every other workload sets
 |---|---|---|
 | Team members with accounts | `users` table in `services/gateway/src/db/schema.sql`; `POST /api/members` (362); `services/dashboard/src/views/Team.tsx` | E8 and E10 run as `userb@urumi.local`, created by the script |
 | Passwords stored safely | `services/gateway/src/auth/password.ts` — scrypt, N=2^17, r=8, p=1, parameters stored with the hash | read the module; **no unit test** |
-| Two roles, admin and member | `Role` in `services/gateway/src/config.ts`; `requireAdmin` in `services/gateway/src/http/api.ts` | E12; `curl` any `/api/servers` write as a member → 403 |
-| Member default is read-only | `seed()` in `services/gateway/src/index.ts` denies every write tool to members on first boot | E12 |
+| Two roles, admin and member | `Role` in `services/gateway/src/config.ts`; `requireAdmin` in `services/gateway/src/http/api.ts` | E14; `curl` any `/api/servers` write as a member → 403 |
+| Member default is read-only | `seed()` in `services/gateway/src/index.ts` denies every write tool to members on first boot | E14 |
 | Per-tool permissions on top of roles | `services/gateway/src/auth/policy.ts`; `tool_policies` table; `POST /api/policies`; the Permissions panel in `Team.tsx` | `security.test.ts`: `'with no rules everything is allowed'`, `'a tool-level deny blocks that tool for that role only'`, `'a server-level deny blocks every tool from that server'`, `'a tool-level allow overrides a server-level deny'`, `'deny wins over allow at the same level'`, `'a denial carries a reason the caller can be shown'`, `'filter uses the same decision as evaluate'`, `'write tools are recognised regardless of which server they came from'` |
-| A hidden tool is also a refused tool | the same decision applied in `tools/list` and `tools/call` (`server.ts`) | E12 — refused **on the call**, which is the point |
+| A hidden tool is also a refused tool | the same decision applied in `tools/list` and `tools/call` (`server.ts`) | E14 — refused **on the call**, which is the point |
 | Each member gets their own key; one URL for everything | `POST /api/keys`; `services/dashboard/src/views/Keys.tsx` shows the plaintext once with client snippets | E8; the Claude Code / Cursor / Inspector snippets in [README.md](../README.md) |
-| Revoking a key takes effect at once | `POST /api/keys/:id/revoke`; authentication reads `revoked_at` on every request with no cached decision | E13 (401 on the very next call) |
+| Revoking a key takes effect at once | `POST /api/keys/:id/revoke`; authentication reads `revoked_at` on every request with no cached decision | E15 (401 on the very next call) |
 | Members see only their own keys and audit entries | scope checks in `GET /api/keys` (398) and `GET /api/audit` (472) | read those two handlers; **not asserted by the e2e script** |
-| Audit log of every tool call | `audit_log` table; written by `server.ts` `finish()` | E24 |
-| Denials audited, not only successes | `outcome` is one of `success`, `error`, `timeout`, `denied` | E25 |
-| Audit log is not a second copy of customer data | `arg_digest` only, computed in `server.ts` | E26 |
-| Calls attributed to the right person | `user_email`, `api_key_id`, `actor` columns | E24, E19 |
+| Audit log of every tool call | `audit_log` table; written by `server.ts` `finish()` | E27 |
+| Denials audited, not only successes | `outcome` is one of `success`, `error`, `timeout`, `denied` | E28 |
+| Audit log is not a second copy of customer data | `arg_digest` only, computed in `server.ts` | E29 |
+| Calls attributed to the right person | `user_email`, `api_key_id`, `actor` columns | E27, E22 |
 
 ---
 
@@ -168,11 +179,11 @@ uid 33 but Apache starts as root to bind port 80. Every other workload sets
 
 | Requirement | Implemented in | Proof |
 |---|---|---|
-| A dashboard chat that answers from store data | `services/gateway/src/agent/chat.ts`, `anthropic.ts`; `POST /api/chat` in `services/gateway/src/index.ts`; `services/dashboard/src/views/Chat.tsx` | E17 |
-| It uses the gateway's tools, with no second permission path | the agent connects to the gateway's **own** `/mcp` as an MCP client carrying the user's session cookie (`index.ts`, the `/api/chat` handler) | E17 (`actingAs` is the logged-in user), E19 (its calls are in the audit log as `actor='chat'` attributed to that user) |
-| One prompt can need tools from two different servers | model-driven; nothing hardcoded | E18 — "What was today's order revenue converted to EUR?" used `woo` then `fx` |
-| Show which tools were called | `invocations` in the `/api/chat` response (tool, arguments, duration, outcome); rendered inline by `Chat.tsx` | E17 reads that field; open the Chat view |
-| A member cannot use the agent to exceed their role | the agent is just another MCP client, so policy applies unchanged | E12 covers the shared code path. **The agent-specific case is not separately asserted** — reproduce by signing in as the member and asking it to create a product |
+| A dashboard chat that answers from store data | `services/gateway/src/agent/chat.ts`, `anthropic.ts`; `POST /api/chat` in `services/gateway/src/index.ts`; `services/dashboard/src/views/Chat.tsx` | E19 |
+| It uses the gateway's tools, with no second permission path | the agent connects to the gateway's **own** `/mcp` as an MCP client carrying the user's session cookie (`index.ts`, the `/api/chat` handler) | E19 (`actingAs` is the logged-in user), E22 (its calls are in the audit log as `actor='chat'` attributed to that user) |
+| One prompt can need tools from two different servers | model-driven; nothing hardcoded | E20 — "What was today's order revenue converted to EUR?" used `woo` then `fx` |
+| Show which tools were called | `invocations` in the `/api/chat` response (tool, arguments, duration, outcome); rendered inline by `Chat.tsx` | E19 reads that field; open the Chat view |
+| A member cannot use the agent to exceed their role | the agent is just another MCP client, so policy applies unchanged | E14 covers the shared code path. **The agent-specific case is not separately asserted** — reproduce by signing in as the member and asking it to create a product |
 | Provider is configuration, not code | `services/gateway/src/config.ts` (`resolveProvider`, inferred from the model name); `llm.*` in the platform values | `grep -n 'llm:' -A6 deploy/values-platform-local.yaml`; `agent.test.ts`: `'gateway tool names already satisfy the Anthropic tool-name rule'` |
 | Schemas survive a non-Anthropic provider | `services/gateway/src/agent/schema.ts` | `agent.test.ts`: `'a JSON Schema keyword that function-calling APIs reject is removed'`, `'anyOf collapses to its first object branch rather than being dropped'`, `'nested properties and array items are cleaned recursively'`, `'a non-object schema degrades to an object schema instead of throwing'`, `'cleanup terminates on a deeply nested schema'` |
 | Missing or wrong model key fails legibly | `chat.ts` (`configured`), `anthropic.ts` (`describeAnthropicError`) | `kubectl -n urumi logs deploy/urumi-platform-gateway \| grep 'gateway listening'` reports `llmConfigured`; messages and fixes in [docs/runbook.md](runbook.md) |
@@ -196,16 +207,17 @@ minute and prints a pass/fail table.
 | A team member pastes one URL and one key into an external client and sees every tool | E8, E9 |
 | Asking for today's orders returns the right answer in the store's timezone | E10 |
 | One session spans two different upstreams | E11 |
-| The chat agent answers from the store, as the logged-in user | E17 |
-| One prompt makes the agent use two upstreams | E18 |
-| A member is refused a write tool on the call | E12 |
-| An admin disables a server; its tools disappear and calls to them are refused | E14, E15 |
-| A revoked key fails on its next call | E13 |
-| One upstream pod dies and the others keep working | E16 |
-| The MCP servers are unreachable from outside and from an unrelated namespace | E22, E23, `make netpol-proof` |
+| The chat agent answers from the store, as the logged-in user | E19 |
+| The agent creates a product with a name and price, and it appears on the storefront | E21 (checked in public storefront HTML fetched with no cookie, not by trusting the tool's reply) |
+| One prompt makes the agent use two upstreams | E20 |
+| A member is refused a write tool on the call | E14 |
+| An admin disables a server; its tools disappear and calls to them are refused | E16, E17 |
+| A revoked key fails on its next call | E15 |
+| One upstream pod dies and the others keep working | E18 |
+| The MCP servers are unreachable from outside and from an unrelated namespace | E25, E26, `make netpol-proof` |
 | Upstream credentials never leave the server | E7 |
-| Everything is attributed, including refusals, without storing customer data | E19, E24, E25, E26 |
-| The dashboard and the gateway share one host | E20, E21 |
+| Everything is attributed, including refusals, without storing customer data | E22, E27, E28, E29 |
+| The dashboard and the gateway share one host | E23, E24 |
 
 What `make verify` does **not** cover, so it is not mistaken for coverage: the
 order note written by a status change, the no-op status rejection, PII masking,

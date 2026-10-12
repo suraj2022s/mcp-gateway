@@ -1374,14 +1374,14 @@ posture, and anything else by the gateway's own `app.all('/mcp', …)` with an
 ### The whole thing at once
 
 ```bash
-make verify            # scripts/verify-e2e.sh: 28 assertions against the live cluster
+make verify            # scripts/verify-e2e.sh: 29 assertions against the live cluster
 make netpol-proof      # the store's MCP server is unreachable except from the gateway
 ```
 
 `verify-e2e.sh` opens its own port-forward to the gateway, logs in as the
 bootstrap admin, drives the REST API for admin actions and **raw MCP over
 Streamable HTTP** for every tool call. It reaches into the database for no
-assertion. Current result: 28 passed, 0 failed.
+assertion. Current result: 29 passed, 0 failed.
 
 Unit tests, which need no cluster:
 
