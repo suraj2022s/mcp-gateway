@@ -192,6 +192,18 @@ export interface Config {
     maxServers: number;
   };
 
+  /**
+   * Above how many visible tools `tools/list` switches to progressive
+   * disclosure: three meta-tools instead of the whole catalogue.
+   *
+   * A threshold rather than a mode, because the trade genuinely reverses. Below
+   * it, listing every tool costs less than the extra round trip a search adds.
+   * Above it, tool definitions dominate the context window before the model has
+   * decided anything. 0 disables the feature entirely; 1 forces it on, which is
+   * how the tests exercise it.
+   */
+  toolSearchThreshold: number;
+
   /** Per-key rate limit. */
   rateLimitPerMinute: number;
 
@@ -329,6 +341,14 @@ export function loadConfig(): Config {
     },
 
     shutdownDrainMs: optionalInt('SHUTDOWN_DRAIN_MS', 5000),
+
+    // 60 by default: four upstreams here produce ~31, so it is OFF for this
+    // deployment and on for the ten-server case the stand-out item describes.
+    // optionalInt rejects 0, so this reads the variable directly to keep 0
+    // meaning "never".
+    toolSearchThreshold: process.env.TOOL_SEARCH_THRESHOLD
+      ? Number.parseInt(process.env.TOOL_SEARCH_THRESHOLD, 10)
+      : 60,
 
     rateLimitPerMinute: optionalInt('RATE_LIMIT_PER_MINUTE', 120),
 

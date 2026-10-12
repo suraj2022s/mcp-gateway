@@ -207,6 +207,8 @@ spec:
                 secretKeyRef:
                   name: {{ include "platform.secretName" . }}
                   key: fx-api-token
+            - name: TOOL_SEARCH_THRESHOLD
+              value: {{ .Values.gateway.toolSearchThreshold | quote }}
             - name: RATE_LIMIT_PER_MINUTE
               value: {{ .Values.gateway.rateLimitPerMinute | quote }}
             - name: ALLOWED_HOSTS

@@ -42,6 +42,19 @@ import type { Db } from '../db/index.js';
 import { log } from '../log.js';
 import { PolicyEngine } from '../auth/policy.js';
 import { UpstreamManager, describeUpstreamError } from './upstream.js';
+import {
+  META_SLUG,
+  META_TOOL_NAMES,
+  SEARCH_TOOLS,
+  DESCRIBE_TOOL,
+  CALL_TOOL,
+  metaToolDefinitions,
+  searchTools,
+  renderSearchResults,
+  searchArgs,
+  describeArgs,
+  callArgs,
+} from './meta.js';
 
 /**
  * Identity the HTTP layer attaches to a verified request.
@@ -141,6 +154,42 @@ export function createGatewayMcp(
 
       const tools = await visibleTools(principal.role);
 
+      /*
+       * Progressive disclosure, above the threshold.
+       *
+       * Tool definitions are sent to the model on every turn, before it has
+       * decided anything, so a large catalogue is a per-turn tax. Published
+       * measurements put 58 tools at roughly 55,000 tokens. Above
+       * cfg.toolSearchThreshold this returns three meta-tools instead, and the
+       * model searches for what it needs: see src/mcp/meta.ts.
+       *
+       * Below the threshold the whole catalogue is listed, because the extra
+       * round trip a search costs is worse than listing 31 tools directly.
+       */
+      if (cfg.toolSearchThreshold > 0 && tools.length > cfg.toolSearchThreshold) {
+        const servers = new Set(tools.map((t) => t.exposed_name.split('__')[0]));
+        log.debug('serving meta-tools instead of the catalogue', {
+          visible: tools.length,
+          threshold: cfg.toolSearchThreshold,
+        });
+        return {
+          // Through passthroughSchema, the same helper the real tools use: a
+          // schema written as a TypeScript literal narrows to types the SDK's
+          // Tool does not accept, and this is exactly the conversion it exists
+          // for.
+          tools: metaToolDefinitions(tools.length, servers.size).map(
+            (t): Tool => ({
+              name: t.name,
+              title: t.title,
+              description: t.description,
+              inputSchema: passthroughSchema(t.inputSchema),
+            }),
+          ),
+          cacheScope: 'private',
+          ttlMs: 0,
+        };
+      }
+
       return {
         // Deterministic order, as the spec asks for.
         tools: tools
@@ -167,13 +216,21 @@ export function createGatewayMcp(
       };
     });
 
-    server.setRequestHandler('tools/call', async (request): Promise<CallToolResult> => {
+    /*
+     * The ONE place a tool call is executed.
+     *
+     * Extracted so that gateway__call_tool (see src/mcp/meta.ts) goes through
+     * exactly this code rather than its own copy. A second execution path is
+     * precisely how a permission check comes to be forgotten in one of them, so
+     * there is only one: the policy lookup, the deny list, the disabled-server
+     * check, the timeout and the audit row are shared by construction.
+     */
+    async function executeToolCall(
+      exposedName: string,
+      args: Record<string, unknown>,
+    ): Promise<CallToolResult> {
       const started = new Date();
       const t0 = Date.now();
-      const params = (request as { params?: { name?: string; arguments?: Record<string, unknown> } })
-        .params;
-      const exposedName = params?.name ?? '';
-      const args = params?.arguments ?? {};
 
       const finish = async (
         outcome: 'success' | 'error' | 'timeout' | 'denied',
@@ -302,6 +359,129 @@ export function createGatewayMcp(
           isError: true,
         };
       }
+    }
+
+    /*
+     * The meta-tools, when progressive disclosure is on.
+     *
+     * search and describe read only what visibleTools already returned for this
+     * role, so a tool a caller may not use is not discoverable either. call_tool
+     * delegates to the shared executor, so it is a way to FIND a tool and not a
+     * way around the rules.
+     */
+    async function handleMetaTool(
+      name: string,
+      rawArgs: Record<string, unknown>,
+      execute: (n: string, a: Record<string, unknown>) => Promise<CallToolResult>,
+    ): Promise<CallToolResult> {
+      if (!principal) {
+        return { content: [{ type: 'text', text: 'not authenticated' }], isError: true };
+      }
+      const visible = await visibleTools(principal.role);
+
+      if (name === SEARCH_TOOLS) {
+        const parsed = searchArgs.safeParse(rawArgs);
+        if (!parsed.success) {
+          return {
+            content: [{ type: 'text', text: `Invalid arguments: ${parsed.error.message}` }],
+            isError: true,
+          };
+        }
+        const hits = searchTools(visible, parsed.data.query, {
+          server: parsed.data.server,
+          limit: parsed.data.limit,
+        });
+        return {
+          content: [{ type: 'text', text: renderSearchResults(hits, parsed.data.query, visible.length) }],
+        };
+      }
+
+      if (name === DESCRIBE_TOOL) {
+        const parsed = describeArgs.safeParse(rawArgs);
+        if (!parsed.success) {
+          return {
+            content: [{ type: 'text', text: `Invalid arguments: ${parsed.error.message}` }],
+            isError: true,
+          };
+        }
+        const row = visible.find((t) => t.exposed_name === parsed.data.name);
+        if (!row) {
+          // Same answer for "does not exist" and "not yours", so this cannot be
+          // used to enumerate tools the caller may not have.
+          return {
+            content: [
+              {
+                type: 'text',
+                text:
+                  `No tool named "${parsed.data.name}" is available to you. Use ${SEARCH_TOOLS} ` +
+                  `to find the exact name.`,
+              },
+            ],
+            isError: true,
+          };
+        }
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(
+                {
+                  name: row.exposed_name,
+                  server: row.exposed_name.split('__')[0],
+                  ...(row.title ? { title: row.title } : {}),
+                  ...(row.description ? { description: row.description } : {}),
+                  inputSchema: row.input_schema,
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      }
+
+      // CALL_TOOL
+      const parsed = callArgs.safeParse(rawArgs);
+      if (!parsed.success) {
+        return {
+          content: [{ type: 'text', text: `Invalid arguments: ${parsed.error.message}` }],
+          isError: true,
+        };
+      }
+      if (META_TOOL_NAMES.has(parsed.data.name)) {
+        // Refused rather than recursed. gateway__call_tool calling itself is an
+        // unbounded loop, and calling search through it is pointless.
+        return {
+          content: [
+            {
+              type: 'text',
+              text: `${CALL_TOOL} cannot call the gateway's own meta-tools. Call them directly.`,
+            },
+          ],
+          isError: true,
+        };
+      }
+      return execute(parsed.data.name, parsed.data.arguments);
+    }
+
+    /*
+     * tools/call: meta-tools first, then the shared executor.
+     *
+     * The meta-tools are checked here rather than inside the executor because
+     * they are not in the catalogue: a catalogue lookup for them would correctly
+     * fail as UNKNOWN_TOOL.
+     */
+    server.setRequestHandler('tools/call', async (request): Promise<CallToolResult> => {
+      const params = (request as { params?: { name?: string; arguments?: Record<string, unknown> } })
+        .params;
+      const exposedName = params?.name ?? '';
+      const args = params?.arguments ?? {};
+
+      if (META_TOOL_NAMES.has(exposedName)) {
+        return handleMetaTool(exposedName, args, executeToolCall);
+      }
+      return executeToolCall(exposedName, args);
+
     });
 
     return server;

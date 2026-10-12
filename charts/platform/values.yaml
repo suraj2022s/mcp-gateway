@@ -66,6 +66,15 @@ gateway:
   preStopSleepSeconds: 5
   shutdownDrainMs: 5000
   terminationGracePeriodSeconds: 45
+  # Above how many visible tools the MCP endpoint switches to progressive
+  # disclosure: three meta-tools (search, describe, call) instead of the whole
+  # catalogue. Tool definitions are sent to the model every turn, so a large
+  # catalogue is a per-turn cost paid whether or not any tool is used.
+  #
+  # 60 leaves it OFF for this deployment, which exposes about 31 tools, and ON
+  # for the ten-server case. 0 disables it entirely; 1 forces it on, which is
+  # how to demonstrate it without registering ten servers.
+  toolSearchThreshold: 60
   rateLimitPerMinute: 120
   # Hosts accepted in the Host header, to blunt DNS rebinding. Empty means
   # accept anything, which is only safe behind an ingress that pins the host.
