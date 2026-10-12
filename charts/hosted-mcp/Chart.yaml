@@ -1,0 +1,10 @@
+apiVersion: v2
+name: hosted-mcp
+description: >-
+  One MCP server the platform runs on an admin's behalf, from a container image
+  rather than a URL. Installed by the gateway, once per hosted server.
+type: application
+version: 0.1.0
+# The image's own version is whatever the admin asked for, so there is no single
+# appVersion for this chart.
+appVersion: "0.1.0"

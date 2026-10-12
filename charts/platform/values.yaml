@@ -127,6 +127,31 @@ llm:
   baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai"
   maxToolRounds: 6
 
+# --------------------------------------------- hosted MCP servers (stand-out)
+
+# Letting an admin add a server by CONTAINER IMAGE instead of a URL.
+#
+# OFF by default, and separate from stores.enabled on purpose. Store
+# provisioning runs a chart this team wrote; this runs a container image someone
+# typed into a form. Those are very different things to agree to, so they are
+# different switches even though they need the same ServiceAccount.
+#
+# The hardening applied to such a pod is in charts/hosted-mcp: no egress unless
+# explicitly granted, ingress from this namespace only, non-root, read-only root
+# filesystem, all capabilities dropped, no ServiceAccount token. Section 5c of
+# the threat model states what that does and does not buy.
+hosted:
+  enabled: false
+  # Hosted servers run in the gateway's own namespace, so the NetworkPolicy can
+  # name it and nothing else can reach them.
+  port: 3000
+  path: /mcp
+  # One install's deadline. An image pull on a cold node is the slow part.
+  timeoutMs: 300000
+  # Ceiling for the whole deployment, not per user: this is cluster capacity
+  # being handed to unreviewed images.
+  maxServers: 5
+
 # ------------------------------------------------------- multi-store (bonus)
 
 # Provisioning stores from the dashboard.

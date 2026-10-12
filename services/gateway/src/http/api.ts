@@ -24,6 +24,8 @@ import { validateSlug } from '../mcp/naming.js';
 import { assertSafeUpstreamUrl, SsrfBlocked } from '../mcp/ssrf.js';
 import type { UpstreamManager } from '../mcp/upstream.js';
 import type { StoreProvisioner } from '../stores/provisioner.js';
+import type { HostedServerManager } from '../stores/hosted.js';
+import { hostedReleaseName } from '../stores/hosted.js';
 import { describeUpstreamError } from '../mcp/upstream.js';
 import { PolicyEngine } from '../auth/policy.js';
 import { requireAnyAuth, requireAdmin, SESSION_COOKIE } from './auth.js';
@@ -76,10 +78,12 @@ export interface ApiDeps {
   reloadPolicy: () => Promise<void>;
   /** Absent when multi-store provisioning is disabled, which is the default. */
   stores?: StoreProvisioner;
+  /** Absent when running servers from images is disabled, which is the default. */
+  hosted?: HostedServerManager;
 }
 
 export function createApiRouter(deps: ApiDeps): Router {
-  const { cfg, db, upstreams, policy, stores } = deps;
+  const { cfg, db, upstreams, policy, stores, hosted } = deps;
   const router = Router();
   const auth = requireAnyAuth(db, cfg);
 
@@ -224,19 +228,55 @@ export function createApiRouter(deps: ApiDeps): Router {
     });
   });
 
-  const upstreamInput = z.object({
-    slug: z.string().min(2).max(20),
-    name: z.string().min(1).max(100),
-    url: z.string().url(),
-    enabled: z.boolean().default(true),
-    credentialHeader: z.string().max(100).optional(),
-    credential: z.string().max(4000).optional(),
-    // Defaulted from configuration rather than a literal, so
-    // UPSTREAM_CALL_TIMEOUT_MS is the deadline new servers actually get. It was
-    // a hardcoded 30000 here, which made that setting dead configuration: the
-    // column is NOT NULL so the fallback in UpstreamManager never fired.
-    callTimeoutMs: z.number().int().min(1000).max(120000).default(cfg.defaultCallTimeoutMs),
-  });
+  /**
+   * An environment variable name, for a hosted server's env and secretEnv.
+   *
+   * Narrow on purpose. These become `--set-string env.KEY=value` arguments to
+   * helm, so a key containing a dot, a comma or an equals sign would change
+   * which value helm thinks it is setting. The values are passed as separate
+   * argv entries to a process spawned without a shell, so they need no such
+   * restriction.
+   */
+  const envKey = z
+    .string()
+    .regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/, 'must be a plain environment variable name');
+
+  const upstreamInput = z
+    .object({
+      slug: z.string().min(2).max(20),
+      name: z.string().min(1).max(100),
+      // EITHER a url (we call it) OR an image (we run it). Checked below,
+      // because zod cannot express "exactly one of these" as cleanly as a
+      // sentence can.
+      url: z.string().url().optional(),
+      image: z.string().min(3).max(300).optional(),
+      enabled: z.boolean().default(true),
+      credentialHeader: z.string().max(100).optional(),
+      credential: z.string().max(4000).optional(),
+      // Defaulted from configuration rather than a literal, so
+      // UPSTREAM_CALL_TIMEOUT_MS is the deadline new servers actually get. It was
+      // a hardcoded 30000 here, which made that setting dead configuration: the
+      // column is NOT NULL so the fallback in UpstreamManager never fired.
+      callTimeoutMs: z.number().int().min(1000).max(120000).default(cfg.defaultCallTimeoutMs),
+
+      // Hosted-only fields, ignored for a url server.
+      port: z.number().int().min(1).max(65535).optional(),
+      path: z.string().startsWith('/').max(200).optional(),
+      env: z.record(envKey, z.string().max(2000)).optional(),
+      secretEnv: z.record(envKey, z.string().max(4000)).optional(),
+      // Default false in the schema as well as the chart, so an omitted field
+      // can never be read as "yes".
+      allowEgress: z.boolean().default(false),
+      probePath: z.string().startsWith('/').max(200).optional(),
+      // An entrypoint override, which many MCP servers need because they ship
+      // as a package rather than a runnable image. Capped in length and count
+      // so a request cannot build an unbounded argv.
+      command: z.array(z.string().min(1).max(500)).max(20).optional(),
+      args: z.array(z.string().min(1).max(500)).max(50).optional(),
+    })
+    .refine((b) => Boolean(b.url) !== Boolean(b.image), {
+      message: 'give either a url, for a server you run, or an image, for one this platform runs',
+    });
 
   router.post('/servers', auth, requireAdmin, async (req, res) => {
     const body = parseBody(upstreamInput, req, res);
@@ -252,31 +292,84 @@ export function createApiRouter(deps: ApiDeps): Router {
       return;
     }
 
-    // Validate the URL BEFORE storing it, so an obviously unsafe target is
-    // rejected at the form rather than discovered by the health loop.
-    try {
-      await assertSafeUpstreamUrl(body.url, {
-        allowSuffixes: cfg.upstreamAllowSuffixes,
-        allowPublicHttps: cfg.upstreamAllowPublicHttps,
-      });
-    } catch (err) {
-      if (err instanceof SsrfBlocked) {
-        fail(res, 400, `that URL is not allowed: ${err.message}`);
-        return;
+    // -------------------------------------------------- a server we RUN
+    //
+    // An image rather than a URL. The platform installs it, then registers the
+    // address of the Service it created, after which it is an ordinary upstream.
+    let hostedUrl: string | undefined;
+    let hostedRelease: string | undefined;
+
+    if (body.image) {
+      if (!hosted?.enabled) {
+        return fail(
+          res,
+          501,
+          'running an MCP server from a container image is not enabled in this deployment. ' +
+            'Set hosted.enabled=true in the platform values, which also grants the gateway a ' +
+            'ServiceAccount able to create workloads. Note what that means: the platform will ' +
+            'run a container image an admin supplies.',
+        );
       }
-      throw err;
+      const already = await db.countHostedUpstreams();
+      if (already >= cfg.hosted.maxServers) {
+        return fail(
+          res,
+          409,
+          `this deployment already runs ${already} hosted servers and the limit is ` +
+            `${cfg.hosted.maxServers}. Remove one, or raise hosted.maxServers.`,
+        );
+      }
+
+      const r = await hosted.install({
+        slug: body.slug,
+        name: body.name,
+        image: body.image,
+        port: body.port,
+        path: body.path,
+        env: body.env,
+        secretEnv: body.secretEnv,
+        allowEgress: body.allowEgress,
+        probePath: body.probePath,
+        command: body.command,
+        args: body.args,
+      });
+      if (!r.ok) {
+        return fail(res, 502, r.error ?? 'the image could not be started');
+      }
+      hostedUrl = r.url;
+      hostedRelease = r.release;
+    } else {
+      // ------------------------------------------- a server we merely CALL
+      //
+      // Validate the URL BEFORE storing it, so an obviously unsafe target is
+      // rejected at the form rather than discovered by the health loop.
+      try {
+        await assertSafeUpstreamUrl(body.url!, {
+          allowSuffixes: cfg.upstreamAllowSuffixes,
+          allowPublicHttps: cfg.upstreamAllowPublicHttps,
+        });
+      } catch (err) {
+        if (err instanceof SsrfBlocked) {
+          fail(res, 400, `that URL is not allowed: ${err.message}`);
+          return;
+        }
+        throw err;
+      }
     }
 
     const created = await db.createUpstream({
       slug: body.slug,
       name: body.name,
-      url: body.url,
+      url: hostedUrl ?? body.url!,
       enabled: body.enabled,
       credentialHeader: body.credentialHeader ?? null,
       credentialCiphertext: body.credential
         ? encryptSecret(body.credential, cfg.credentialKey)
         : null,
       callTimeoutMs: body.callTimeoutMs,
+      source: body.image ? 'image' : 'url',
+      image: body.image ?? null,
+      hostedRelease: hostedRelease ?? null,
     });
 
     log.info('upstream registered', { slug: created.slug, by: req.principal?.userEmail });
@@ -373,9 +466,46 @@ export function createApiRouter(deps: ApiDeps): Router {
       return;
     }
     await upstreams.dropConnection(existing.id);
+
+    /*
+     * A server the platform RUNS has to be torn down, not merely forgotten.
+     *
+     * Order matters, and it is the opposite of what feels natural. The release
+     * goes FIRST, while the row still exists: if the uninstall fails, the
+     * registration survives and the server stays visible in the dashboard with a
+     * real error. Deleting the row first and then failing to uninstall would
+     * leave a Deployment, a Service, a Secret and a NetworkPolicy running in the
+     * cluster with nothing left in the platform that knows about them.
+     */
+    if (existing.source === 'image') {
+      if (!hosted?.enabled) {
+        return fail(
+          res,
+          409,
+          `${existing.slug} is a hosted server, but running images is now disabled in this ` +
+            `deployment, so its release cannot be removed. Re-enable hosted.enabled to delete ` +
+            `it, or remove it by hand: helm -n ${cfg.hosted.namespace} uninstall ` +
+            `${existing.hosted_release || hostedReleaseName(existing.slug)}`,
+        );
+      }
+      const r = await hosted.uninstall(existing);
+      if (!r.ok) {
+        return fail(
+          res,
+          502,
+          `could not remove the workload behind ${existing.slug}, so its registration was kept ` +
+            `rather than orphaning it: ${r.error}`,
+        );
+      }
+    }
+
     // The catalog rows go with it, by ON DELETE CASCADE.
     await db.deleteUpstream(existing.id);
-    log.info('upstream removed', { slug: existing.slug, by: req.principal?.userEmail });
+    log.info('upstream removed', {
+      slug: existing.slug,
+      source: existing.source,
+      by: req.principal?.userEmail,
+    });
     deps.notifyToolsChanged();
     res.json({ ok: true });
   });

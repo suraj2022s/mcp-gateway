@@ -1,0 +1,71 @@
+# One MCP server run from a container image.
+#
+# Installed by the gateway, not by hand: see services/gateway/src/stores/hosted.ts.
+# Every value here is set with --set at install time, because an admin supplies
+# them through the dashboard and this chart has no idea what they will be.
+
+# The upstream's slug. Becomes the release name, the Service name, the label
+# selector and the MCP tool prefix, so it obeys the tool-name grammar in
+# services/gateway/src/mcp/naming.ts.
+slug: ""
+
+# The image to run. An admin-supplied string, which is the whole security story
+# for this feature: see the NetworkPolicy below and section 5c of the threat
+# model.
+image: ""
+imagePullPolicy: IfNotPresent
+
+# Where the server listens, and the path its MCP endpoint is on.
+port: 3000
+path: /mcp
+
+# Which namespace the gateway runs in, so the NetworkPolicy can let exactly that
+# namespace reach this pod and nothing else can.
+gatewayNamespace: urumi
+
+# Conservative by default, and a ceiling rather than a guess: this image is
+# unknown code, so it gets a small, bounded share and nothing more. A
+# ResourceQuota in the namespace would reject it outright without these.
+resources:
+  requests: { cpu: 25m, memory: 64Mi }
+  limits:   { cpu: 500m, memory: 256Mi }
+
+# Environment for the server, as plain values and as secret values.
+#
+# `env` lands in the Deployment. `secretEnv` lands in a Secret of this release's
+# own and is mounted by reference, so a credential never appears in the
+# Deployment spec where anyone who can read pods could see it.
+env: {}
+secretEnv: {}
+
+# Egress for the hosted server.
+#
+# Default FALSE, and this is the important default in the file. A hosted server
+# is an arbitrary image an admin pasted the name of. With egress denied it can
+# answer the gateway and do nothing else: no cluster-internal scanning, no
+# calling out, no cloud metadata endpoint. Turn it on only for a server that
+# genuinely needs to reach the internet, and know that you are granting that to
+# code you did not write.
+allowEgress: false
+
+# Entrypoint override.
+#
+# Needed for the feature to be usable at all: plenty of MCP servers are published
+# as a package rather than a ready-to-run image, so the admin runs a base image
+# with a command. The reference server is exactly that shape.
+#
+# It grants no new category of risk. An image's own entrypoint is already
+# arbitrary code; choosing a different one changes which arbitrary code runs, not
+# whether any does. The NetworkPolicy and the pod's security context are what
+# bound it either way.
+#
+# Passed from the gateway with --set-json, so a comma or an equals sign inside an
+# argument cannot be re-read as Helm syntax.
+command: []
+args: []
+
+# Probes. A hosted image may not have a health endpoint, so the default probe is
+# a TCP connect, which every listening server passes. An image that does expose
+# one can be given an HTTP path instead.
+probe:
+  httpPath: ""

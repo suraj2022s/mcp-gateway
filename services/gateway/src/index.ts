@@ -27,6 +27,7 @@ import { UpstreamManager } from './mcp/upstream.js';
 import { createGatewayMcp } from './mcp/server.js';
 import { createApiRouter } from './http/api.js';
 import { StoreProvisioner } from './stores/provisioner.js';
+import { HostedServerManager } from './stores/hosted.js';
 import { authenticateMcpRequest, requireAllowedHost, requireAnyAuth } from './http/auth.js';
 import { RateLimiter, rateLimit } from './http/ratelimit.js';
 import { createMetricsHandler } from './http/metrics.js';
@@ -44,6 +45,9 @@ const limiter = new RateLimiter(cfg.rateLimitPerMinute);
 // Constructed unconditionally so the API can answer 501 rather than 404 when
 // provisioning is off; it does nothing until cfg.stores.enabled is true.
 const storeProvisioner = new StoreProvisioner(cfg, db);
+// Also constructed unconditionally, so the API answers 501 rather than 404 when
+// running images is off. It does nothing until cfg.hosted.enabled is true.
+const hostedServers = new HostedServerManager(cfg, db);
 
 const { handler: mcpHandler, notifyToolsChanged } = createGatewayMcp(cfg, db, upstreams, policy);
 upstreams.setCatalogChangeHandler(() => {
@@ -374,7 +378,7 @@ app.use(express.json({ limit: '1mb' }));
 
 app.use(
   '/api',
-  createApiRouter({ cfg, db, upstreams, policy, notifyToolsChanged, reloadPolicy, stores: storeProvisioner }),
+  createApiRouter({ cfg, db, upstreams, policy, notifyToolsChanged, reloadPolicy, stores: storeProvisioner, hosted: hostedServers }),
 );
 
 /**
@@ -473,6 +477,11 @@ async function main(): Promise<void> {
   // the cluster says what exists, and this resolves the disagreement.
   await storeProvisioner.reconcile().catch((err) =>
     log.warn('store reconciliation failed', { err: String(err) }),
+  );
+  // A hosted server whose release went away out of band is registered but
+  // unreachable, and the health loop cannot explain why. This re-installs it.
+  await hostedServers.reconcile().catch((err) =>
+    log.warn('hosted server reconciliation failed', { err: String(err) }),
   );
   await reloadPolicy();
 

@@ -85,6 +85,10 @@ COPY --from=helm /usr/local/bin/helm /usr/local/bin/helm
 # a month from now is the store this image was tested with.
 COPY charts/store /charts/store
 
+# The chart for a server run from an admin-supplied image. Same reasoning as
+# above: the image and the chart it installs ship together.
+COPY charts/hosted-mcp /charts/hosted-mcp
+
 USER 1000:1000
 
 EXPOSE 8080

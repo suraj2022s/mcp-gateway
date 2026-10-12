@@ -169,6 +169,29 @@ export interface Config {
    */
   shutdownDrainMs: number;
 
+  /**
+   * Running an MCP server from a container image an admin supplies.
+   *
+   * Off by default and gated on the SAME ServiceAccount as store provisioning,
+   * because it needs the same ability to create workloads. It is listed
+   * separately so a deployment can provision stores without also agreeing to run
+   * arbitrary images, which is a much larger thing to agree to.
+   */
+  hosted: {
+    enabled: boolean;
+    /** Path to charts/hosted-mcp inside this image. */
+    chartPath: string;
+    /** Namespace the hosted servers run in: the gateway's own. */
+    namespace: string;
+    /** Default container port and MCP path, overridable per server. */
+    port: number;
+    path: string;
+    /** One install's deadline. An image pull on a cold node is the slow part. */
+    timeoutMs: number;
+    /** Ceiling, so one admin cannot fill the cluster with images. */
+    maxServers: number;
+  };
+
   /** Per-key rate limit. */
   rateLimitPerMinute: number;
 
@@ -293,6 +316,16 @@ export function loadConfig(): Config {
       // and seeds products; on a cold image pull it is minutes, not seconds.
       timeoutMs: optionalInt('STORES_TIMEOUT_MS', 900_000),
       maxPerUser: optionalInt('STORES_MAX_PER_USER', 3),
+    },
+
+    hosted: {
+      enabled: process.env.HOSTED_SERVERS_ENABLED === 'true',
+      chartPath: process.env.HOSTED_CHART_PATH ?? '/charts/hosted-mcp',
+      namespace: process.env.HOSTED_NAMESPACE ?? process.env.POD_NAMESPACE ?? 'urumi',
+      port: optionalInt('HOSTED_DEFAULT_PORT', 3000),
+      path: process.env.HOSTED_DEFAULT_PATH ?? '/mcp',
+      timeoutMs: optionalInt('HOSTED_TIMEOUT_MS', 300_000),
+      maxServers: optionalInt('HOSTED_MAX_SERVERS', 5),
     },
 
     shutdownDrainMs: optionalInt('SHUTDOWN_DRAIN_MS', 5000),

@@ -57,6 +57,20 @@ export interface UpstreamRow {
   consecutive_failures: number;
   last_probe_at: Date | null;
   call_timeout_ms: number;
+  /**
+   * Who runs this server.
+   *
+   * 'url' means an admin gave us an address and we own nothing behind it.
+   * 'image' means an admin gave us a container image and the platform runs it,
+   * which makes us responsible for cleaning it up on delete. Everything else
+   * about an upstream is identical either way, which is why this is a column
+   * rather than a second table.
+   */
+  source: 'url' | 'image';
+  /** The image, when source is 'image'. Null otherwise. */
+  image: string | null;
+  /** The Helm release that runs it, so teardown need not reconstruct the name. */
+  hosted_release: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -86,6 +100,9 @@ export interface PolicyRow {
 }
 
 /** A provisioned store. See the `stores` table in schema.sql for the state machine. */
+/** Where an upstream came from. See the `source` column in schema.sql. */
+export type UpstreamSource = 'url' | 'image';
+
 export interface StoreRow {
   id: string;
   slug: string;
@@ -350,6 +367,14 @@ export class Db {
     await this.query('DELETE FROM stores WHERE id = $1', [id]);
   }
 
+  /** Hosted servers currently registered, for the per-deployment ceiling. */
+  async countHostedUpstreams(): Promise<number> {
+    const row = await this.one<{ n: string }>(
+      "SELECT count(*)::text AS n FROM upstream_servers WHERE source = 'image'",
+    );
+    return Number(row?.n ?? 0);
+  }
+
   async createUpstream(input: {
     slug: string;
     name: string;
@@ -358,11 +383,16 @@ export class Db {
     credentialHeader: string | null;
     credentialCiphertext: string | null;
     callTimeoutMs: number;
+    /** 'image' when the platform runs this server itself. Defaults to 'url'. */
+    source?: UpstreamSource;
+    image?: string | null;
+    hostedRelease?: string | null;
   }): Promise<UpstreamRow> {
     const row = await this.one<UpstreamRow>(
       `INSERT INTO upstream_servers
-         (id, slug, name, url, enabled, credential_header, credential_ciphertext, call_timeout_ms, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8, CASE WHEN $5 THEN 'unknown' ELSE 'disabled' END)
+         (id, slug, name, url, enabled, credential_header, credential_ciphertext, call_timeout_ms,
+          status, source, image, hosted_release)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8, CASE WHEN $5 THEN 'unknown' ELSE 'disabled' END, $9,$10,$11)
        RETURNING *`,
       [
         randomUUID(),
@@ -373,6 +403,9 @@ export class Db {
         input.credentialHeader,
         input.credentialCiphertext,
         input.callTimeoutMs,
+        input.source ?? 'url',
+        input.image ?? null,
+        input.hostedRelease ?? null,
       ],
     );
     if (!row) throw new Error('failed to create upstream');

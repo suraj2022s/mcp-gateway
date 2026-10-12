@@ -52,9 +52,10 @@ spec:
         {{- include "platform.labels" . | nindent 8 }}
         {{- include "platform.gateway.selectorLabels" . | nindent 8 }}
     spec:
-{{- if .Values.stores.enabled }}
-      # Only when provisioning is on. Without it the pod runs as the namespace
-      # default ServiceAccount, which can do nothing to the cluster.
+{{- if or .Values.stores.enabled .Values.hosted.enabled }}
+      # Attached when EITHER feature is on, because both need to create
+      # workloads. Without it the pod runs as the namespace default
+      # ServiceAccount, which can do nothing to the cluster.
       serviceAccountName: {{ include "platform.fullname" . }}-provisioner
 {{- end }}
       # Delay SIGTERM until routing has caught up.
@@ -170,6 +171,20 @@ spec:
               value: {{ include "platform.seedServers" . | quote }}
             - name: STORES_ENABLED
               value: {{ .Values.stores.enabled | quote }}
+            - name: HOSTED_SERVERS_ENABLED
+              value: {{ .Values.hosted.enabled | quote }}
+{{- if .Values.hosted.enabled }}
+            - name: HOSTED_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: HOSTED_DEFAULT_PORT
+              value: {{ .Values.hosted.port | quote }}
+            - name: HOSTED_DEFAULT_PATH
+              value: {{ .Values.hosted.path | quote }}
+            - name: HOSTED_TIMEOUT_MS
+              value: {{ .Values.hosted.timeoutMs | quote }}
+            - name: HOSTED_MAX_SERVERS
+              value: {{ .Values.hosted.maxServers | quote }}
+{{- end }}
 {{- if .Values.stores.enabled }}
             - name: STORES_NAMESPACE_PREFIX
               value: {{ .Values.stores.namespacePrefix | quote }}

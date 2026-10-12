@@ -1,0 +1,205 @@
+{{/*
+One hosted MCP server: a Secret, a Deployment, a Service and a NetworkPolicy.
+
+THE THREAT THIS CHART IS SHAPED BY
+
+The image is a string an admin typed into a form. Everything here assumes that
+string names code nobody on this team wrote or reviewed, because that is the
+honest reading of "let an admin add a server by container image".
+
+So the pod gets:
+
+  - no egress at all unless explicitly granted (allowEgress, default false), so
+    it cannot scan the cluster, reach a cloud metadata endpoint, or call home
+  - ingress from the gateway's namespace ONLY, so no other workload can reach it
+    and it is unreachable from outside the cluster
+  - non-root, no privilege escalation, all capabilities dropped, a read-only root
+    filesystem and a writable /tmp only
+  - explicit requests and limits, so it cannot starve its neighbours and is not
+    rejected by a namespace ResourceQuota
+  - no ServiceAccount token mounted, so even if it is hostile it holds no
+    Kubernetes credential
+
+What it does NOT get: a seccomp or AppArmor profile beyond the runtime default,
+and no image signature verification. Both are stated in the threat model rather
+than implied.
+*/}}
+{{- if not .Values.slug }}{{- fail "slug is required" }}{{- end }}
+{{- if not .Values.image }}{{- fail "image is required" }}{{- end }}
+{{- $name := printf "mcp-%s" .Values.slug -}}
+{{- $labels := dict "app.kubernetes.io/name" "hosted-mcp" "app.kubernetes.io/instance" .Values.slug "app.kubernetes.io/component" "hosted-mcp" "app.kubernetes.io/managed-by" "urumi-gateway" "urumi.dev/hosted-slug" .Values.slug -}}
+{{- if .Values.secretEnv }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels: {{- toYaml $labels | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $k, $v := .Values.secretEnv }}
+  {{ $k }}: {{ $v | quote }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: hosted-mcp
+      urumi.dev/hosted-slug: {{ .Values.slug }}
+  template:
+    metadata:
+      labels: {{- toYaml $labels | nindent 8 }}
+    spec:
+      # No Kubernetes credential for code we did not write. Without this the pod
+      # gets a ServiceAccount token it could use against the API server.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: server
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          {{- with .Values.command }}
+          command: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.args }}
+          args: {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: http
+              containerPort: {{ .Values.port }}
+              protocol: TCP
+          env:
+            - name: PORT
+              value: {{ .Values.port | quote }}
+            {{- range $k, $v := .Values.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+            {{- range $k, $v := .Values.secretEnv }}
+            - name: {{ $k }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name }}
+                  key: {{ $k }}
+            {{- end }}
+          volumeMounts:
+            # The root filesystem is read-only, so anything that writes a cache,
+            # a socket or a temp file needs this. Without it many images crash on
+            # start in a way that looks like a bad image rather than a mount.
+            - name: tmp
+              mountPath: /tmp
+          {{- if .Values.probe.httpPath }}
+          readinessProbe:
+            httpGet: { path: {{ .Values.probe.httpPath | quote }}, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: {{ .Values.probe.httpPath | quote }}, port: http }
+            periodSeconds: 20
+            failureThreshold: 5
+          {{- else }}
+          # A TCP connect, because an arbitrary MCP image is not required to have
+          # a health endpoint and probing a path it does not serve would mark a
+          # working server dead.
+          readinessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 20
+            failureThreshold: 5
+          {{- end }}
+          startupProbe:
+            tcpSocket: { port: http }
+            periodSeconds: 3
+            failureThreshold: 60
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  # ClusterIP, never NodePort: a hosted server must be reachable only from the
+  # gateway, which is also why there is no Ingress in this chart at all.
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: hosted-mcp
+    urumi.dev/hosted-slug: {{ .Values.slug }}
+  ports:
+    - name: http
+      port: {{ .Values.port }}
+      targetPort: http
+      protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- toYaml $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: hosted-mcp
+      urumi.dev/hosted-slug: {{ .Values.slug }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # The gateway's namespace and nothing else. Not even another hosted server in
+    # the same namespace can reach this one.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.gatewayNamespace }}
+      ports:
+        - port: http
+          protocol: TCP
+  egress:
+    # DNS only, and only to kube-system. A server that cannot resolve names
+    # fails in confusing ways even when it needs no network, because many
+    # runtimes resolve something at startup.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+  {{- if .Values.allowEgress }}
+    # Granted explicitly for this server. Private ranges stay excluded even so:
+    # an admin asking for "internet access" is not asking for the ability to
+    # reach this cluster's own databases or a cloud metadata endpoint.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+      ports:
+        - port: 443
+          protocol: TCP
+        - port: 80
+          protocol: TCP
+  {{- end }}

@@ -237,4 +237,28 @@ CREATE INDEX IF NOT EXISTS stores_owner_idx  ON stores (owner_user_id);
 
 -- Applied idempotently on every boot, so an existing deployment picks up
 -- columns added after it was first installed.
+--
+-- Hosted servers (the "add a server by container image" stand-out item).
+--
+-- Columns on upstream_servers rather than a table of their own, because a hosted
+-- server IS an upstream in every respect that matters: it is registered, probed,
+-- catalogued, policed and audited by exactly the same code. The only difference
+-- is who runs it, and that is one column.
+--
+--   source = 'url'    an admin gave us a URL; we call it and own nothing
+--   source = 'image'  an admin gave us an image; we run it and must clean it up
+--
+-- The default is 'url' so every row that already exists keeps its meaning.
+ALTER TABLE upstream_servers ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'url';
+ALTER TABLE upstream_servers ADD COLUMN IF NOT EXISTS image TEXT;
+-- The Helm release name, so teardown does not have to reconstruct it from the
+-- slug and get it subtly wrong.
+ALTER TABLE upstream_servers ADD COLUMN IF NOT EXISTS hosted_release TEXT;
+
+DO $$ BEGIN
+  -- Added separately from the column so re-running this file does not fail on an
+  -- existing constraint.
+  ALTER TABLE upstream_servers
+    ADD CONSTRAINT upstream_servers_source_chk CHECK (source IN ('url', 'image'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 ALTER TABLE tool_catalog ADD COLUMN IF NOT EXISTS previous_description TEXT;
