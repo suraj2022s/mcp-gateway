@@ -54,6 +54,50 @@ app.kubernetes.io/component: fx-mcp
 {{- printf "%s-fx-mcp" (include "platform.fullname" .) -}}
 {{- end -}}
 
+{{/*
+The upstream MCP servers the gateway registers for itself on first boot.
+
+WHY THIS EXISTS
+
+The brief requires that an admin opening the dashboard sees "the WooCommerce MCP
+server already registered as the first server". Until this helper, nothing
+registered anything: `upstreams.yaml` deployed the fx and reference workloads,
+but a row in `upstream_servers` was only ever created by POST /api/servers. A
+fresh install therefore came up with every pod healthy and an EMPTY dashboard,
+and `make verify` failed on its "all upstreams report Connected" assertion
+because there were none. The system only looked complete because the servers had
+been added by hand during development.
+
+The in-cluster URLs are built here rather than written in values, because they
+carry the release name: hand-writing `urumi-platform-fx-mcp` in a values file
+breaks the moment someone installs the chart under another release name. Stores
+are the exception and ARE listed in values, since they are separate releases in
+their own namespaces that this chart cannot name.
+
+Emitted as JSON for SEED_SERVERS. `credentialFromEnv` names an environment
+variable the gateway reads at boot, so the credential travels through the Secret
+and never appears in a values file or a ConfigMap.
+*/}}
+{{- define "platform.seedServers" -}}
+{{- $out := list -}}
+{{- range .Values.seedServers -}}
+{{- $out = append $out . -}}
+{{- end -}}
+{{- if .Values.fxMcp.enabled -}}
+{{- $url := printf "http://%s.%s.svc.cluster.local:%v/mcp" (include "platform.fx.service" .) .Release.Namespace .Values.fxMcp.port -}}
+{{- $out = append $out (dict "slug" "fx" "name" "Currency rates" "url" $url "credentialHeader" "Authorization" "credentialFromEnv" "FX_API_TOKEN") -}}
+{{- end -}}
+{{- if .Values.everything.enabled -}}
+{{- $root := . -}}
+{{- range .Values.everything.instances -}}
+{{- $svc := printf "%s-everything-%s" (include "platform.fullname" $root) .name -}}
+{{- $url := printf "http://%s.%s.svc.cluster.local:%v/mcp" $svc $root.Release.Namespace $root.Values.everything.port -}}
+{{- $out = append $out (dict "slug" (printf "everything-%s" .name) "name" (printf "Reference server %s" (upper .name)) "url" $url) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end -}}
+
 {{- define "platform.secretName" -}}
 {{- printf "%s-secrets" (include "platform.fullname" .) -}}
 {{- end -}}

@@ -145,6 +145,16 @@ spec:
               value: {{ .Values.gateway.unhealthyThreshold | quote }}
             - name: CATALOG_INTERVAL_MS
               value: {{ .Values.gateway.catalogIntervalMs | quote }}
+            - name: SEED_SERVERS
+              value: {{ include "platform.seedServers" . | quote }}
+            # Read by the seeder when an entry names it in credentialFromEnv, so
+            # the fx bearer token reaches the database encrypted without ever
+            # being written into a values file.
+            - name: FX_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "platform.secretName" . }}
+                  key: fx-api-token
             - name: RATE_LIMIT_PER_MINUTE
               value: {{ .Values.gateway.rateLimitPerMinute | quote }}
             - name: ALLOWED_HOSTS

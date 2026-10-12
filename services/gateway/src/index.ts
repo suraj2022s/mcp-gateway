@@ -20,6 +20,7 @@ import { toNodeHandler } from '@modelcontextprotocol/node';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { loadConfig } from './config.js';
 import { log, setLogLevel } from './log.js';
+import { encryptSecret } from './crypto/secretbox.js';
 import { Db } from './db/index.js';
 import { PolicyEngine, isWriteTool, isAlwaysDenied } from './auth/policy.js';
 import { UpstreamManager } from './mcp/upstream.js';
@@ -42,11 +43,13 @@ const limiter = new RateLimiter(cfg.rateLimitPerMinute);
 const { handler: mcpHandler, notifyToolsChanged } = createGatewayMcp(cfg, db, upstreams, policy);
 upstreams.setCatalogChangeHandler(() => {
   notifyToolsChanged();
-  // A newly discovered hazardous tool must be denied as soon as it appears,
-  // not at the next restart.
-  void denyHazardousTools().catch((err) =>
-    log.warn('could not apply hazardous-tool denials', { err: String(err) }),
-  );
+  // Both of these need the catalogue to exist, which is why neither can run to
+  // completion at boot. Chained rather than fired side by side: they write to
+  // the same table, and running them concurrently is what produced duplicate
+  // rules before the unique index existed.
+  void denyHazardousTools()
+    .then(() => seedMemberReadOnlyDefault())
+    .catch((err) => log.warn('could not apply default tool policies', { err: String(err) }));
 });
 
 async function reloadPolicy(): Promise<void> {
@@ -60,6 +63,81 @@ async function reloadPolicy(): Promise<void> {
  * Idempotent: everything checks for existence first, so it is safe on every
  * replica and every restart.
  */
+/**
+ * Register the upstreams this deployment ships with.
+ *
+ * WHY THIS EXISTS
+ *
+ * The brief requires an admin to open the dashboard and see the WooCommerce MCP
+ * server "already registered as the first server". Before this, nothing did
+ * that: the chart deployed the upstream workloads, but a row in
+ * `upstream_servers` was only ever created by POST /api/servers. A fresh install
+ * came up with every pod healthy and an empty dashboard, and the end-to-end
+ * suite failed its "all upstreams report Connected" assertion because there were
+ * none to connect to. It only ever looked finished because the servers had been
+ * added by hand during development.
+ *
+ * INSERT-ONLY, MATCHED ON SLUG
+ *
+ * It never updates and never re-enables. If an admin has edited a seeded
+ * server's URL, rotated its credential, disabled it or deleted it, that decision
+ * survives every later restart and upgrade. A seeder that reconciled toward the
+ * chart would silently undo an admin's change at the next rollout, which is a
+ * worse failure than an empty list because it looks like the dashboard is
+ * ignoring them.
+ *
+ * One server failing to seed does not stop the others, since a bad URL in one
+ * entry should not leave the rest unregistered.
+ */
+async function seedUpstreams(): Promise<void> {
+  if (cfg.seedServers.length === 0) return;
+
+  let added = 0;
+  for (const want of cfg.seedServers) {
+    try {
+      const existing = await db.findUpstreamBySlug(want.slug);
+      if (existing) continue;
+
+      let credentialHeader: string | null = null;
+      let credentialCiphertext: string | null = null;
+      if (want.credentialFromEnv) {
+        const secret = process.env[want.credentialFromEnv];
+        if (secret) {
+          credentialHeader = want.credentialHeader || 'Authorization';
+          credentialCiphertext = encryptSecret(secret, cfg.credentialKey);
+        } else {
+          // Registered without the credential rather than skipped: the server
+          // then shows as unreachable with a reason, which is visible in the
+          // dashboard. Skipping would hide the misconfiguration entirely.
+          log.warn('seed server credential env var is empty; registering without it', {
+            slug: want.slug,
+            envVar: want.credentialFromEnv,
+          });
+        }
+      }
+
+      await db.createUpstream({
+        slug: want.slug,
+        name: want.name,
+        url: want.url,
+        enabled: true,
+        credentialHeader,
+        credentialCiphertext,
+        callTimeoutMs: cfg.defaultCallTimeoutMs,
+      });
+      added++;
+      log.info('seeded upstream server', { slug: want.slug, url: want.url });
+    } catch (err) {
+      log.warn('could not seed upstream server', {
+        slug: want.slug,
+        err: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  if (added > 0) log.info('seeded upstream servers', { added, configured: cfg.seedServers.length });
+}
+
 async function seed(): Promise<void> {
   const existing = await db.findUserByEmail(cfg.bootstrapAdminEmail);
   if (!existing) {
@@ -71,26 +149,62 @@ async function seed(): Promise<void> {
     log.info('seeded bootstrap admin', { email: cfg.bootstrapAdminEmail });
   }
 
-  // Members are read-only by default. This mirrors Urumi's own published advice
-  // for WooCommerce agents: spend the first week read-only, and keep catalogue
-  // access separate from order access. An admin can delete these rules.
-  const policies = await db.listPolicies();
-  if (policies.length === 0) {
-    const catalog = await db.listCatalog();
-    const writeTools = [...new Set(catalog.map((c) => c.exposed_name).filter(isWriteTool))];
-    for (const tool of writeTools) {
-      await db.createPolicy('member', null, tool, 'deny');
-    }
-    if (writeTools.length > 0) {
-      log.info('seeded default member policy: write tools denied', { tools: writeTools });
-    }
-  }
-
-  // Hazardous tools are denied to EVERY role, including admins, and this runs
-  // on every boot rather than only on a fresh install. That is deliberate: these
-  // tools arrive when an upstream is registered, which can be long after
-  // seeding, so a one-shot check would miss them entirely.
+  // The read-only default for members is NOT seeded here. It is derived from the
+  // tool catalogue, and the catalogue is empty at this point because discovery
+  // has not run yet. See seedMemberReadOnlyDefault().
   await denyHazardousTools();
+}
+
+/**
+ * Deny every write tool to members, once, when the catalogue first has tools.
+ *
+ * THE BUG THIS REPLACES
+ *
+ * This used to live in seed() and was gated on `policies.length === 0`. Two
+ * things made that silently do nothing on a fresh install:
+ *
+ *   1. It read the catalogue at boot, before any upstream had been discovered,
+ *      so `writeTools` was empty and it created no rules.
+ *   2. denyHazardousTools() then inserted rules of its own, so `policies.length`
+ *      was never 0 again and the block could not fire on any later boot.
+ *
+ * The result was a fresh install where members had NO write restriction at all,
+ * while the dashboard, the threat model and the traceability matrix all said
+ * members were read-only by default. It passed the end-to-end suite only because
+ * the development database had been seeded back when the ordering happened to
+ * work, so the rules were there without the code being able to recreate them.
+ *
+ * THE GATE
+ *
+ * It now runs whenever the catalogue changes, and asks a narrower question: is
+ * there already a member deny rule for ANY write tool? If yes, this has run
+ * before and an admin owns these rules from here on, so a rule they deleted
+ * stays deleted. If no, this is a fresh install and the default is applied.
+ *
+ * The trade is deliberate and worth stating: an admin who deletes every member
+ * write denial, leaving none, gets them back on the next catalogue change. That
+ * is the safe direction to fail, and "delete them all" is better expressed by an
+ * explicit allow rule than by an empty table.
+ */
+async function seedMemberReadOnlyDefault(): Promise<void> {
+  const catalog = await db.listCatalog();
+  const writeTools = [...new Set(catalog.map((c) => c.exposed_name).filter(isWriteTool))];
+  if (writeTools.length === 0) return;
+
+  const existing = await db.listPolicies();
+  const alreadyConfigured = existing.some(
+    (pol) => pol.role === 'member' && pol.effect === 'deny' && isWriteTool(pol.exposed_name ?? ''),
+  );
+  if (alreadyConfigured) return;
+
+  const added: string[] = [];
+  for (const tool of writeTools) {
+    if (await db.ensureGlobalPolicy('member', tool, 'deny')) added.push(tool);
+  }
+  if (added.length > 0) {
+    log.info('seeded default member policy: write tools denied', { tools: added });
+    await reloadPolicy();
+  }
 }
 
 /**
@@ -113,7 +227,10 @@ async function denyHazardousTools(): Promise<void> {
         (p) => p.role === role && p.exposed_name === tool && p.effect === 'deny',
       );
       if (already) continue;
-      await db.createPolicy(role, null, tool, 'deny');
+      // ensureGlobalPolicy, not createPolicy: the in-memory `existing` check
+      // above is a cheap filter, not a guarantee, because this runs both at boot
+      // and from the catalogue-change handler. The database settles it.
+      if (!(await db.ensureGlobalPolicy(role, tool, 'deny'))) continue;
       added.push(`${role}:${tool}`);
     }
   }
@@ -300,6 +417,9 @@ app.use((_req, res) => res.status(404).json({ error: 'not found' }));
 
 async function main(): Promise<void> {
   await db.migrate();
+  // Before seed(): the default member policy is derived from the tool catalogue,
+  // which stays empty until the upstreams are registered and discovered.
+  await seedUpstreams();
   await seed();
   await reloadPolicy();
 

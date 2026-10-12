@@ -89,6 +89,7 @@ lint: ## Lint and render both charts
 	helm lint charts/platform -f deploy/values-platform-local.yaml -f $(SECRETS)
 	@helm template $(STORE_RELEASE) charts/store -n $(STORE_NS) -f $(LOCAL_VALUES) -f $(SECRETS) --set store.host=$(STORE_HOST) > /dev/null && echo "store chart renders cleanly"
 	@helm template urumi charts/platform -n $(GATEWAY_NS) -f deploy/values-platform-local.yaml -f $(SECRETS) --set host=$(APP_HOST) > /dev/null && echo "platform chart renders cleanly"
+	python3 scripts/check-manifests.py
 
 .PHONY: store-up
 store-up: ## Install or upgrade the store (WordPress + MariaDB + woo-mcp)
@@ -144,6 +145,14 @@ verify: ## Run the end-to-end assertions against the live cluster
 .PHONY: check-docs
 check-docs: ## Check the traceability key still matches verify-e2e.sh
 	python3 scripts/check-traceability.py
+
+.PHONY: check-manifests
+check-manifests: ## Assert probes, limits, non-root and Secret use in every rendered manifest
+	python3 scripts/check-manifests.py
+
+.PHONY: verify-cold-start
+verify-cold-start: ## Prove the gateway seeds itself from an EMPTY database (destroys seeded state only)
+	bash scripts/verify-cold-start.sh
 
 .PHONY: fix-mtu
 fix-mtu: ## Repair cluster egress on a low-MTU network (hotspot, VPN); needs root in WSL

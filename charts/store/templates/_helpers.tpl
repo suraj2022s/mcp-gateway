@@ -119,6 +119,15 @@ the leak this chart avoids everywhere else.
       exit 1
   securityContext:
     allowPrivilegeEscalation: false
+    # Declared here rather than inherited. This helper is included by BOTH the
+    # bootstrap Job, whose pod pins uid 33, and the WordPress Deployment, whose
+    # pod sets only fsGroup — so inheriting would give the two copies different
+    # identities, and in the WordPress pod it would fall back to whatever the
+    # MariaDB image defaults to. It needs no filesystem access: it opens a TCP
+    # socket and exits.
+    runAsUser: 33
+    runAsGroup: 33
+    runAsNonRoot: true
     capabilities:
       drop: ["ALL"]
   resources:

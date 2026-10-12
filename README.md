@@ -40,6 +40,7 @@ Start with whichever matches what you want to check.
 | [runbook](docs/runbook.md) | Operating it: what breaks, how it looks when it breaks, and what to do. |
 | [production and VPS](docs/production.md) | The same charts on a k3s VPS, with TLS. |
 | [demo script](docs/demo-script.md) | The walkthrough, in order, with the commands. |
+| [testing](docs/testing.md) | The five test layers, and the bug each one exists because of. |
 
 The brief's list of attempted bonus and stand-out items, with what is only
 partly done and what was skipped, is in [Bonus and stand-out

@@ -1,0 +1,184 @@
+# Testing
+
+Five layers, each one justified by something that actually broke. Run them all:
+
+```bash
+make check-docs        # the traceability matrix still matches the suite
+make lint              # charts render, and 186 manifest invariants hold
+make test              # 85 unit tests across both services
+make verify-cold-start # the gateway seeds itself from an EMPTY database
+make verify            # 29 end-to-end assertions against the live cluster
+```
+
+| Layer | Checks | Needs a cluster | Catches |
+| --- | --- | --- | --- |
+| Documentation | traceability key vs. suite | no | a matrix that points at the wrong assertion |
+| Manifests | 186 across 4 renders | no | a workload losing its probes, limits or non-root, under **production** values too |
+| Unit | 85 | no | naming, policy, crypto, time windows, timeouts, seed parsing |
+| Cold start | 11 | yes | anything that only works because this cluster accumulated state by hand |
+| End to end | 29 | yes | the brief's definition of done, driven like a real client |
+
+## The failure mode these are built around
+
+Every serious bug found late in this project had the same shape: **it worked only
+because the development cluster had been set up by hand, months of commits ago.**
+The tests passed, the demo worked, and the one path nobody re-ran was the first
+one a reviewer would take.
+
+Three of them, in the order they were found:
+
+1. **Nothing registered the upstream servers.** The chart deployed the fx and
+   reference workloads, but a row in `upstream_servers` was only ever created by
+   `POST /api/servers`. A fresh install came up with every pod healthy and an
+   empty dashboard, and `make verify` failed its "all upstreams report Connected"
+   assertion because there were none. The brief asks specifically that an admin
+   open the dashboard and see the WooCommerce server already registered.
+
+2. **The read-only default for members was never applied on a fresh install.** It
+   derived the write tools from the tool catalogue at boot, when the catalogue is
+   still empty, and its gate (*no policies exist*) could never be true again
+   afterwards, because the hazardous-tool denials had already inserted rows. So a
+   fresh install gave members **no write restriction at all**, while the
+   dashboard, the threat model and the traceability matrix all said members were
+   read-only by default.
+
+3. **The hazardous-tool denial inserted duplicates.** It ran from two places
+   milliseconds apart. Each read the existing rules, each saw its rule absent,
+   and each inserted. Read-then-write is not a uniqueness check when two callers
+   can interleave.
+
+Number 2 is the one worth dwelling on. It was a **security control that the
+documentation described and the code could not produce**, and the end-to-end
+suite asserted it passing, because the rules happened to be in the development
+database from back when the ordering worked.
+
+This is a known shape rather than a novel one. Published post-mortems of seeding
+bugs land on the same three rules, and all three are now encoded here:
+
+- Test the seed **and a rerun** against a real database.
+- Check the **actual** unique constraint, not a proxy for it.
+- Run the whole flow from an **empty** database, because that is where
+  "works on my machine" surfaces.
+
+## Layer by layer
+
+### 1. Documentation, `make check-docs`
+
+`scripts/check-traceability.py` asserts that the assertion key in
+[traceability.md](traceability.md) mirrors `scripts/verify-e2e.sh` row for row,
+and that no reference points past the end of the key.
+
+This exists because the key was regenerated once after two assertions were
+inserted, without the references below it being moved, so everything from E12 up
+pointed two assertions too low. Looking up "revoking a key takes effect at once"
+sent the reader to the environment-dumping refusal. Nothing failed; the document
+was simply, confidently wrong.
+
+It is explicit about its limit: E15 and E17 are both valid numbers, so it catches
+staleness and dangling references, never misattribution. After inserting an
+assertion, re-read the rows whose numbers moved.
+
+### 2. Manifests, part of `make lint`
+
+`scripts/check-manifests.py` renders **both charts under both local and
+production values** and asserts, per container:
+
+- a readiness and a liveness probe, except on init containers and Jobs, where
+  Kubernetes ignores them
+- resource requests and limits, which a `ResourceQuota` also requires
+- `runAsNonRoot`, with one recorded exception: the `wordpress` container, because
+  the official image's entrypoint fixes ownership on its content volume before
+  dropping to `www-data`
+- no secret-shaped environment variable carrying a literal value instead of a
+  `secretKeyRef`
+
+and across the release: default-deny NetworkPolicies, persistent storage for the
+store, no Ingress or NodePort reaching the MCP server, `SEED_SERVERS` registering
+at least three upstreams including `woo`, and no API key or private key appearing
+in any non-Secret manifest.
+
+The production rows are the point. Those manifests are never applied locally, so
+a regression in them is otherwise invisible. Writing this layer immediately found
+one: the `wait-for-db` init container dropped all capabilities but never declared
+`runAsNonRoot`, and relied on inheriting a uid that only one of its two parent
+pods set.
+
+It uses `helm template` and PyYAML rather than `helm-unittest` or
+`chart-testing`, which would do the same job, so the repository stays runnable
+with nothing installed beyond `helm` and `python3`.
+
+### 3. Unit, `make test`
+
+85 tests, no cluster, no network.
+
+The ones worth knowing about:
+
+- `naming.test.ts` — the collision scheme, including that display parsing splits
+  on the **first** `__` and that the hash fallback is deterministic
+- `seed-servers.test.ts` — `SEED_SERVERS` parsing: invalid JSON throws at boot
+  rather than seeding nothing, a missing field names the field *and the index*,
+  and a literal `credential` in an entry is dropped rather than carried through
+- `upstream-deadline.test.ts` — no per-operation deadline may be tighter than the
+  shared transport one, across five configurations
+- `upstream-headers.test.ts` — the client's `Authorization` is stripped and never
+  forwarded, the upstream's own credential is injected server-side, redirects are
+  refused
+- `security.test.ts` — key hashing, and that two malformed hashes do not compare
+  equal
+- `time.test.ts` (woo-mcp) — "today" in the store's timezone, not UTC
+
+### 4. Cold start, `make verify-cold-start`
+
+`scripts/verify-cold-start.sh` empties the three tables the gateway is supposed
+to populate for itself, restarts it, and asserts the end state: every configured
+upstream registered and connected, the catalogue populated, the credentialed
+upstream's secret taken from its environment variable and stored encrypted,
+members denied write tools, no duplicate rules, and the unique index present.
+
+Then it boots a **second** time and asserts nothing changed, which is what
+catches a seeder that is not idempotent. Finally it disables a server, restarts,
+and asserts it stayed disabled, because a seeder that reconciled toward the chart
+would silently undo an operator's decision at the next rollout.
+
+It touches only state the gateway recreates: `upstream_servers`, `tool_catalog`
+and `tool_policies`. Users, API keys, sessions and the audit log are untouched,
+as is everything in the store namespace. An admin's own edits to a seeded server
+are discarded, which is the one reason not to run it against something you care
+about.
+
+**This is the layer that would have caught all three bugs above.** It is the one
+to run before recording a demo or handing the repository to anyone.
+
+### 5. End to end, `make verify`
+
+`scripts/verify-e2e.sh`, 29 assertions, every item in the brief's definition of
+done. It drives the system the way a real client does: HTTP to the storefront,
+the REST API for admin actions, and raw MCP over Streamable HTTP for tool calls.
+Nothing reaches into the database to make an assertion pass.
+[traceability.md](traceability.md) maps each requirement to the assertion that
+proves it.
+
+Two details that cost time to get right, and would silently weaken the suite if
+reverted:
+
+- The chat assertions use a 180 second timeout, not the default 30. A model turn
+  with tool rounds legitimately takes 25 seconds, and one slow round failing the
+  check teaches people to ignore it.
+- The "all upstreams Connected" assertion waits up to 120 seconds for the health
+  loop to settle, because the suite deliberately kills an upstream pod later on,
+  and a second run started soon after the first was otherwise asserting against a
+  pod still coming back.
+
+## What is not covered
+
+- **No load or soak testing.** The timeout and rate-limit code paths are unit
+  tested but never driven at volume.
+- **Multiple gateway replicas are never run.** The design is replica-safe, since
+  the negotiated protocol era and the tool catalogue live in Postgres rather than
+  in process memory, but that is an argument, not a test.
+- **No chaos beyond one pod kill.** Killing Postgres, or partitioning the gateway
+  from an upstream mid-call, is not exercised.
+- **The production charts are rendered, never applied.** Layer 2 asserts their
+  content; no VPS has run them.
+- **A cancelled tool call keeps running inside woo-mcp.** Known and documented in
+  [STATUS.md](../STATUS.md), not asserted.

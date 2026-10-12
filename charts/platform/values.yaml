@@ -113,6 +113,27 @@ llm:
 
 # ---------------------------------------------------------------- upstreams
 
+# Upstream MCP servers registered automatically the first time the gateway boots,
+# so an admin opening the dashboard sees them already there rather than an empty
+# list. Seeding is idempotent and matched on slug: a server an admin has since
+# edited, disabled or deleted is left alone, because the seed only INSERTS a slug
+# that is absent.
+#
+# Only stores belong here. The fx and reference servers live in this chart, so
+# their URLs are derived from the release name by `platform.seedServers` instead
+# of being written out; see templates/_helpers.tpl.
+#
+# This is also the multi-store hook: a second store is one more entry, and it is
+# registered under its own slug, which is what makes its tools legible as
+# `store-b__list_orders`.
+seedServers:
+  - slug: woo
+    name: WooCommerce (store-a)
+    url: http://store-a-store-woo-mcp.store-a.svc.cluster.local:3000/mcp
+    # No credential: woo-mcp is reachable only from this namespace, enforced by
+    # NetworkPolicy, which is the control rather than a shared bearer token.
+
+
 fxMcp:
   enabled: true
   port: 3000

@@ -36,6 +36,60 @@ function optionalInt(name: string, fallback: number): number {
   return n;
 }
 
+/**
+ * One upstream the gateway registers for itself at boot.
+ *
+ * `credentialFromEnv` names an environment variable rather than carrying the
+ * secret, so a credential reaches the database through the Kubernetes Secret and
+ * never appears in a values file, a ConfigMap or this process's own config dump.
+ */
+export interface SeedServer {
+  slug: string;
+  name: string;
+  url: string;
+  credentialHeader?: string;
+  credentialFromEnv?: string;
+}
+
+/**
+ * Parse SEED_SERVERS.
+ *
+ * Invalid JSON throws at boot rather than being skipped. A silent skip here
+ * would produce the exact failure this feature exists to prevent: every pod
+ * healthy, and an empty dashboard.
+ */
+export function parseSeedServers(): SeedServer[] {
+  const raw = process.env.SEED_SERVERS;
+  if (!raw || raw.trim() === '' || raw.trim() === '[]') return [];
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(
+      `SEED_SERVERS is not valid JSON: ${(err as Error).message}. ` +
+        `It should be an array of {slug, name, url, credentialHeader?, credentialFromEnv?}.`,
+    );
+  }
+  if (!Array.isArray(parsed)) throw new Error('SEED_SERVERS must be a JSON array');
+
+  return parsed.map((entry, i) => {
+    const e = entry as Record<string, unknown>;
+    for (const field of ['slug', 'name', 'url'] as const) {
+      if (typeof e[field] !== 'string' || !e[field]) {
+        throw new Error(`SEED_SERVERS[${i}] is missing a string "${field}"`);
+      }
+    }
+    return {
+      slug: e.slug as string,
+      name: e.name as string,
+      url: e.url as string,
+      credentialHeader: typeof e.credentialHeader === 'string' ? e.credentialHeader : undefined,
+      credentialFromEnv: typeof e.credentialFromEnv === 'string' ? e.credentialFromEnv : undefined,
+    };
+  });
+}
+
 export interface Config {
   port: number;
   logLevel: 'debug' | 'info' | 'warn' | 'error';
@@ -68,6 +122,12 @@ export interface Config {
    * something re-reads the definitions.
    */
   catalogIntervalMs: number;
+
+  /**
+   * Upstream servers to register on first boot, so the dashboard is not empty
+   * after a fresh install. Matched on slug and INSERT-only: see seedUpstreams().
+   */
+  seedServers: SeedServer[];
 
   /** Per-key rate limit. */
   rateLimitPerMinute: number;
@@ -173,6 +233,8 @@ export function loadConfig(): Config {
     healthTimeoutMs: optionalInt('HEALTH_TIMEOUT_MS', 10000),
     unhealthyThreshold: optionalInt('UNHEALTHY_THRESHOLD', 3),
     catalogIntervalMs: optionalInt('CATALOG_INTERVAL_MS', 300_000),
+
+    seedServers: parseSeedServers(),
 
     rateLimitPerMinute: optionalInt('RATE_LIMIT_PER_MINUTE', 120),
 

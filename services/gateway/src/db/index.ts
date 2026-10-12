@@ -473,6 +473,31 @@ export class Db {
     return this.query<PolicyRow>('SELECT * FROM tool_policies ORDER BY role, effect');
   }
 
+  /**
+   * Insert a global policy rule unless an identical one is already there.
+   *
+   * Separate from createPolicy because the seeders run concurrently: both the
+   * boot path and the catalogue-change handler call denyHazardousTools(), and a
+   * read-then-write check cannot make that safe. This leans on the partial
+   * unique index instead, so the database settles it. Returns whether a row was
+   * actually inserted, which is what makes the log honest about what changed.
+   */
+  async ensureGlobalPolicy(
+    role: 'admin' | 'member',
+    exposedName: string,
+    effect: 'allow' | 'deny',
+  ): Promise<boolean> {
+    const row = await this.one<{ id: string }>(
+      `INSERT INTO tool_policies (id, role, server_id, exposed_name, effect)
+       VALUES ($1, $2, NULL, $3, $4)
+       ON CONFLICT (role, exposed_name, effect) WHERE server_id IS NULL
+       DO NOTHING
+       RETURNING id`,
+      [randomUUID(), role, exposedName, effect],
+    );
+    return Boolean(row);
+  }
+
   async createPolicy(
     role: Role,
     serverId: string | null,

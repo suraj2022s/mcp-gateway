@@ -120,6 +120,32 @@ CREATE TABLE IF NOT EXISTS tool_policies (
   CHECK (server_id IS NOT NULL OR exposed_name IS NOT NULL)
 );
 
+-- A global rule (one that names a tool rather than a server) must be unique per
+-- role and effect.
+--
+-- Without this, the seeders raced and inserted duplicates. denyHazardousTools()
+-- runs both at boot and from the catalogue-change handler, and on a fresh start
+-- those fire milliseconds apart; each read the existing rules, each saw its rule
+-- absent, and each inserted. The live database ended up with every hazardous
+-- denial twice, growing by another copy on every catalogue change. Read-then-
+-- write is not a uniqueness check when two callers can interleave, so the
+-- constraint belongs in the database.
+--
+-- The DELETE collapses what the race already created, and has to run first
+-- because CREATE UNIQUE INDEX fails on existing duplicates. Both statements are
+-- idempotent, which matters because this file is applied on every boot.
+DELETE FROM tool_policies p
+ USING tool_policies q
+ WHERE p.id > q.id
+   AND p.server_id IS NULL AND q.server_id IS NULL
+   AND p.role = q.role
+   AND p.exposed_name = q.exposed_name
+   AND p.effect = q.effect;
+
+CREATE UNIQUE INDEX IF NOT EXISTS tool_policies_global_uniq
+  ON tool_policies (role, exposed_name, effect)
+  WHERE server_id IS NULL;
+
 -- Every tool call, whoever made it.
 --
 -- `actor` distinguishes an external MCP client from the dashboard chat agent,
