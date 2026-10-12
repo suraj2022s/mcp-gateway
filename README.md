@@ -267,7 +267,12 @@ The brief asks for a list of which optional items were attempted and where to
 find them. This is that list, including the four that were not attempted and the
 places where an item is only partly done.
 
-### Attempted
+### Attempted: the bonus section, and five of the nine stand-out items
+
+Done and verified: **2** tool permissions, **6** security hardening, **7**
+scaling, **8** observability, **9** upgrades and rollback. **1** VPS deployment
+is prepared and render-verified but has not run on a real server. **3**, **4**
+and **5** were not attempted, with the reasoning at the end.
 
 **The multi-store provisioning bonus.** Off by default; turn it on with
 `stores.enabled=true` in the platform values, which is also what creates the
@@ -387,12 +392,6 @@ The other half of observability was already there: every upstream carries a
 `status_reason` the dashboard shows, and errors are classified by code and status
 rather than by `instanceof`, which is what makes a failure legible rather than
 generic.
-
-### Partly done
-
-**1. Production-like VPS deployment** is the one item that is prepared but not
-demonstrated, because it needs a server. Everything is in place and renders
-clean; nothing has run on a real VPS. See above.
 
 ### Not attempted
 
