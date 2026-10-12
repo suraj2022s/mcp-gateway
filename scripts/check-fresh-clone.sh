@@ -92,7 +92,11 @@ done < <(git ls-files '*.sh' '*.yaml' '*.tpl' '*.php' 'Makefile' '**/Dockerfile'
 
 echo
 echo "=== 4. no absolute path from anybody's machine"
-HITS="$(git grep -lIE '/home/[a-z][a-z0-9_-]+/|/Users/[A-Za-z][A-Za-z0-9]*/|[A-Z]:\\\\|/mnt/[a-z]/[a-z]' -- . 2>/dev/null | head -5)"
+# This file is excluded from its own scan. The pattern it searches FOR is a
+# literal string on this very line, so including it would make the check report
+# itself on every run, forever. Everything else in the tree is fair game.
+HITS="$(git grep -lIE '/home/[a-z][a-z0-9_-]+/|/Users/[A-Za-z][A-Za-z0-9]*/|[A-Z]:\\\\|/mnt/[a-z]/[a-z]' \
+  -- . ':(exclude)scripts/check-fresh-clone.sh' 2>/dev/null | head -5)"
 if [[ -z "$HITS" ]]; then ok "no machine-specific absolute paths"
 else no "machine-specific paths:"; echo "$HITS" | sed 's/^/          /'; fi
 
