@@ -159,6 +159,16 @@ export interface Config {
     maxPerUser: number;
   };
 
+  /**
+   * How long to keep serving after SIGTERM before closing the listener.
+   *
+   * Covers the window where Kubernetes has signalled the pod but kube-proxy has
+   * not finished removing it from the Service, during which requests still
+   * arrive. Must be shorter than terminationGracePeriodSeconds minus the drain
+   * itself, or the kubelet SIGKILLs the process mid-request.
+   */
+  shutdownDrainMs: number;
+
   /** Per-key rate limit. */
   rateLimitPerMinute: number;
 
@@ -284,6 +294,8 @@ export function loadConfig(): Config {
       timeoutMs: optionalInt('STORES_TIMEOUT_MS', 900_000),
       maxPerUser: optionalInt('STORES_MAX_PER_USER', 3),
     },
+
+    shutdownDrainMs: optionalInt('SHUTDOWN_DRAIN_MS', 5000),
 
     rateLimitPerMinute: optionalInt('RATE_LIMIT_PER_MINUTE', 120),
 

@@ -402,12 +402,19 @@ docs/                  traceability, system design, MCP internals, threat
 ## Tests
 
 ```bash
-make verify                                    # 29 assertions against the live cluster
-cd services/gateway  && npm test               # 56 unit tests
-cd services/woo-mcp  && npm test               # 15 unit tests
-cd services/dashboard && npx tsc --noEmit      # typecheck
-make lint                                      # helm lint + render both charts
+make check-brief        # all 66 deliverables the brief names are present
+make lint               # helm lint, both charts render, 186 manifest invariants
+make test               # 96 unit tests and a typecheck of all four services
+make verify-cold-start  # the gateway seeds itself from an EMPTY database
+make verify             # 29 assertions against the live cluster
+make check-docs         # the traceability matrix still matches the suite
 ```
+
+Only `make test` needs Node on the host. Everything else needs just Docker,
+`kubectl`, `helm` and `k3d`, because the images build their own Node.
+
+The five layers, and the bug each one exists because of, are in
+[docs/testing.md](docs/testing.md).
 
 The unit tests concentrate on the things that are wrong in subtle ways rather
 than loudly: store-timezone arithmetic across midnight and a daylight-saving

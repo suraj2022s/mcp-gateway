@@ -57,6 +57,20 @@ spec:
       # default ServiceAccount, which can do nothing to the cluster.
       serviceAccountName: {{ include "platform.fullname" . }}-provisioner
 {{- end }}
+      # Delay SIGTERM until routing has caught up.
+      #
+      # Kubernetes removes a terminating pod's endpoint and signals it at
+      # roughly the same moment, and kube-proxy on each node takes a second or
+      # more to rewrite its rules, so requests keep arriving after the signal.
+      # This sleep runs BEFORE SIGTERM, while the container is still serving, so
+      # by the time the process starts draining nothing new is being sent to it.
+      #
+      # `sleep` from the node image is not available in a distroless-style
+      # container, so this uses the shell the node image does have. It is a
+      # timing mitigation, not a guarantee; the application also flips readiness
+      # to 503 on SIGTERM, which is what covers a signal that arrives with no
+      # preStop at all.
+      terminationGracePeriodSeconds: {{ .Values.gateway.terminationGracePeriodSeconds }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -150,6 +164,8 @@ spec:
               value: {{ .Values.gateway.unhealthyThreshold | quote }}
             - name: CATALOG_INTERVAL_MS
               value: {{ .Values.gateway.catalogIntervalMs | quote }}
+            - name: SHUTDOWN_DRAIN_MS
+              value: {{ .Values.gateway.shutdownDrainMs | quote }}
             - name: SEED_SERVERS
               value: {{ include "platform.seedServers" . | quote }}
             - name: STORES_ENABLED
@@ -204,6 +220,13 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 3
             failureThreshold: 5
+          lifecycle:
+            preStop:
+              exec:
+                command:
+                  - /bin/sh
+                  - -c
+                  - sleep {{ .Values.gateway.preStopSleepSeconds }}
           readinessProbe:
             httpGet: { path: /readyz, port: http }
             periodSeconds: 10

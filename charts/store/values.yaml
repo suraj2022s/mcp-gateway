@@ -87,6 +87,10 @@ woocommerce:
 # The MCP server for this store. ClusterIP only: no Ingress, no NodePort.
 # Reachable solely from the gateway namespace, enforced by NetworkPolicy.
 mcp:
+  # The gateway calls this on every tool call, so a reset during a rolling
+  # update surfaces as a tool failure to whoever was mid-request.
+  preStopSleepSeconds: 5
+  terminationGracePeriodSeconds: 30
   enabled: true
   port: 3000
   replicas: 1

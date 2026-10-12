@@ -265,7 +265,25 @@ app.get('/healthz', (_req, res) => {
   res.json({ status: 'ok' });
 });
 
+/*
+ * The draining flag lives inside main(), but /readyz is registered at module
+ * scope, so main() hands it in rather than this being a mutable module global
+ * that anything could set.
+ */
+let shuttingDownProbe: () => boolean = () => false;
+function setShuttingDownProbe(fn: () => boolean): void {
+  shuttingDownProbe = fn;
+}
+function isShuttingDown(): boolean {
+  return shuttingDownProbe();
+}
+
 app.get('/readyz', async (_req, res) => {
+  // Draining: answer 503 so the endpoint is removed, while the server keeps
+  // serving whatever is already in flight. See the shutdown handler.
+  if (isShuttingDown()) {
+    return res.status(503).json({ status: 'shutting-down' });
+  }
   try {
     await db.ping();
     res.json({ status: 'ready' });
@@ -460,17 +478,55 @@ async function main(): Promise<void> {
     });
   });
 
+  // Set once SIGTERM arrives; /readyz reads it through isShuttingDown().
+  let shuttingDown = false;
+  setShuttingDownProbe(() => shuttingDown);
+
+  /*
+   * Shutdown, and the race it has to survive.
+   *
+   * Kubernetes removes a terminating pod's endpoint and sends SIGTERM at
+   * roughly the same moment, and kube-proxy on each node takes a second or
+   * more to rewrite its rules. So requests keep arriving for a short while
+   * AFTER SIGTERM. Calling server.close() straight away stops accepting them,
+   * and those callers get a connection reset rather than an answer, which on a
+   * rolling update shows up as a handful of failed requests with no error
+   * anywhere in the logs.
+   *
+   * Two things fix it, and both are needed for different reasons:
+   *
+   *   The preStop sleep in the chart delays SIGTERM until routing has caught
+   *   up. That is the actual fix under Kubernetes.
+   *
+   *   Flipping readiness to 503 here makes the pod leave the Service as fast
+   *   as the probe interval allows, and it is the ONLY mechanism when there is
+   *   no preStop hook: `docker stop`, a local Ctrl-C, or a signal from
+   *   anything that is not a kubelet.
+   *
+   * Liveness deliberately keeps answering 200 while draining. A liveness probe
+   * that failed here would have the kubelet kill the container mid-drain, which
+   * is the opposite of what this is for.
+   */
   const shutdown = (signal: string) => {
-    log.info('shutting down', { signal });
-    server.close(() => {
-      void (async () => {
-        await upstreams.stop();
-        await mcpHandler.close().catch(() => undefined);
-        await db.close().catch(() => undefined);
-        process.exit(0);
-      })();
-    });
-    setTimeout(() => process.exit(0), 10_000).unref();
+    if (shuttingDown) return; // a second SIGTERM must not restart the sequence
+    shuttingDown = true;
+    log.info('shutting down', { signal, drainMs: cfg.shutdownDrainMs });
+
+    // Keep serving for the drain window, so anything already routed here is
+    // answered and kube-proxy has time to stop sending more.
+    setTimeout(() => {
+      server.close(() => {
+        void (async () => {
+          await upstreams.stop();
+          await mcpHandler.close().catch(() => undefined);
+          await db.close().catch(() => undefined);
+          process.exit(0);
+        })();
+      });
+      // Backstop: a connection that never closes must not hold the pod past
+      // its grace period, where it would be SIGKILLed mid-write instead.
+      setTimeout(() => process.exit(0), 10_000).unref();
+    }, cfg.shutdownDrainMs).unref();
   };
   process.on('SIGTERM', () => shutdown('SIGTERM'));
   process.on('SIGINT', () => shutdown('SIGINT'));

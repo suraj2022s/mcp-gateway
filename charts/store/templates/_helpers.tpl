@@ -136,6 +136,33 @@ the leak this chart avoids everywhere else.
 {{- end -}}
 
 {{/*
+Refuse a WordPress replica count this chart cannot actually serve.
+
+wp-content is a ReadWriteOnce PVC, and WordPress writes to it: plugin and theme
+installs, uploads, and the bootstrap. A second replica therefore cannot mount it
+on another node, so it sits Pending with `volume node affinity conflict` and no
+hint as to why; scheduled onto the SAME node it shares the directory and two
+WordPress instances race on plugin files instead.
+
+Serving WordPress from more than one replica needs shared storage with a
+ReadWriteMany access mode (NFS, EFS, Longhorn) or media offloaded to object
+storage, which is a deployment decision rather than a values tweak. Failing the
+render is the honest response: the alternative is an install that looks like it
+worked and a pod that never starts.
+
+MariaDB is the same shape for a different reason: a second replica would be a
+second process writing one data directory, which corrupts it.
+*/}}
+{{- define "store.requireSingleWriter" -}}
+{{- if gt (int .Values.wordpress.replicas) 1 -}}
+{{- fail (printf "wordpress.replicas is %d, but wp-content is a ReadWriteOnce PVC that WordPress writes to, so a second replica cannot mount it. Serving more than one replica needs ReadWriteMany storage or offloaded media; see charts/store/templates/_helpers.tpl." (int .Values.wordpress.replicas)) -}}
+{{- end -}}
+{{- if gt (int .Values.mariadb.replicas) 1 -}}
+{{- fail (printf "mariadb.replicas is %d. Two MariaDB processes writing one data directory corrupts it. Use a managed database or a replication-aware chart instead." (int .Values.mariadb.replicas)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Fail fast on missing secrets rather than silently installing something
 unreachable or insecure. `make bootstrap` generates these.
 */}}

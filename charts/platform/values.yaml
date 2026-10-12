@@ -55,6 +55,17 @@ gateway:
   # the tool-definition hash can only spot a change if something re-reads the
   # definitions, so without this loop a rug-pull on a healthy server is invisible.
   catalogIntervalMs: 300000
+  # Shutdown, in three parts that have to agree with each other.
+  #
+  # preStopSleepSeconds runs before SIGTERM, covering the window where the
+  # endpoint is being removed but kube-proxy still routes here. shutdownDrainMs
+  # keeps serving after SIGTERM for the same reason, and is what protects a
+  # signal that arrives with no preStop hook at all. The grace period must be
+  # comfortably larger than the two combined, or the kubelet SIGKILLs the process
+  # mid-request and undoes the point of both.
+  preStopSleepSeconds: 5
+  shutdownDrainMs: 5000
+  terminationGracePeriodSeconds: 45
   rateLimitPerMinute: 120
   # Hosts accepted in the Host header, to blunt DNS rebinding. Empty means
   # accept anything, which is only safe behind an ingress that pins the host.
@@ -70,6 +81,11 @@ gateway:
     limits:   { cpu: 500m, memory: 384Mi }
 
 dashboard:
+  # Same shutdown race as the gateway: the endpoint is removed and the pod
+  # signalled at once, so serve through the window rather than resetting
+  # whatever kube-proxy is still sending.
+  preStopSleepSeconds: 5
+  terminationGracePeriodSeconds: 30
   # Can be switched off to bring the gateway up before the UI exists.
   enabled: true
   replicas: 1

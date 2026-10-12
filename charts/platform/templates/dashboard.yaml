@@ -81,6 +81,7 @@ spec:
       annotations:
         checksum/nginx: {{ include "platform.dashboardChecksumInput" . | sha256sum | trunc 16 }}
     spec:
+      terminationGracePeriodSeconds: {{ .Values.dashboard.terminationGracePeriodSeconds }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 101
@@ -101,6 +102,10 @@ spec:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 20
             failureThreshold: 5
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep {{ .Values.dashboard.preStopSleepSeconds }}"]
           readinessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 10

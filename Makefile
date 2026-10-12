@@ -148,6 +148,20 @@ verify: ## Run the end-to-end assertions against the live cluster
 check-docs: ## Check the traceability key still matches verify-e2e.sh
 	python3 scripts/check-traceability.py
 
+.PHONY: test
+test: ## Run every unit test and typecheck all four services (needs Node 22 on the host)
+	@command -v npm >/dev/null 2>&1 || { 	  echo "npm not found. The unit tests are the one thing that needs Node on the"; 	  echo "host: every other target builds Node inside a container. Install Node 22,"; 	  echo "or run 'make verify' instead, which needs only docker/kubectl/helm/k3d."; 	  exit 2; }
+	cd services/gateway  && npm test
+	cd services/woo-mcp  && npm test
+	cd services/gateway  && npx tsc --noEmit
+	cd services/woo-mcp  && npx tsc --noEmit
+	cd services/fx-mcp   && npx tsc --noEmit
+	cd services/dashboard && npx tsc --noEmit
+
+.PHONY: check-fresh-clone
+check-fresh-clone: ## Clone the committed tree into a scrubbed environment and check it works
+	bash scripts/check-fresh-clone.sh
+
 .PHONY: check-brief
 check-brief: ## Audit every deliverable the assignment brief names (needs a live cluster)
 	bash scripts/check-brief.sh
