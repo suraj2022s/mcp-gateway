@@ -204,6 +204,28 @@ export interface Config {
    */
   toolSearchThreshold: number;
 
+  /**
+   * OAuth 2.1, per the MCP authorization specification.
+   *
+   * Off by default: API keys already satisfy the mandatory per-user credential
+   * requirement, and this adds a browser login flow on top. With it off the
+   * discovery documents are not served and the endpoints answer 404, so a client
+   * falls back to a key rather than starting a flow that cannot finish.
+   */
+  oauth: {
+    enabled: boolean;
+    /**
+     * The externally reachable base URL of this gateway, with no trailing slash.
+     *
+     * Load-bearing and not guessable from inside the pod. It is the `issuer`, it
+     * forms the canonical resource URI every token is bound to, and it is the
+     * origin a client is redirected back from. A wrong value produces an
+     * audience mismatch on every request, which is the correct failure but an
+     * opaque one, so the gateway refuses to enable OAuth without it.
+     */
+    publicUrl: string;
+  };
+
   /** Per-key rate limit. */
   rateLimitPerMinute: number;
 
@@ -270,6 +292,18 @@ function resolveProvider(): 'anthropic' | 'openai-compatible' {
 }
 
 export function loadConfig(): Config {
+  // Checked here rather than at first use: OAuth with a wrong or missing issuer
+  // fails on every request with an audience mismatch, which is the correct
+  // behaviour and an opaque one. Better to refuse to start.
+  if (process.env.OAUTH_ENABLED === 'true' && !process.env.OAUTH_PUBLIC_URL) {
+    throw new Error(
+      'OAUTH_PUBLIC_URL is required when OAUTH_ENABLED is true. It is the issuer, the ' +
+        'audience every token is bound to, and the origin clients are redirected back from, ' +
+        'and it cannot be inferred from inside the cluster. Set it to the externally ' +
+        'reachable base URL, for example https://app.example.com',
+    );
+  }
+
   const level = (process.env.LOG_LEVEL ?? 'info') as Config['logLevel'];
   if (!['debug', 'info', 'warn', 'error'].includes(level)) {
     throw new Error(`LOG_LEVEL must be debug|info|warn|error`);
@@ -338,6 +372,11 @@ export function loadConfig(): Config {
       path: process.env.HOSTED_DEFAULT_PATH ?? '/mcp',
       timeoutMs: optionalInt('HOSTED_TIMEOUT_MS', 300_000),
       maxServers: optionalInt('HOSTED_MAX_SERVERS', 5),
+    },
+
+    oauth: {
+      enabled: process.env.OAUTH_ENABLED === 'true',
+      publicUrl: (process.env.OAUTH_PUBLIC_URL ?? '').replace(/\/+$/, ''),
     },
 
     shutdownDrainMs: optionalInt('SHUTDOWN_DRAIN_MS', 5000),

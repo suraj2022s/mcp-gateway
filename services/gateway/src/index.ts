@@ -26,6 +26,7 @@ import { PolicyEngine, isWriteTool, isAlwaysDenied } from './auth/policy.js';
 import { UpstreamManager } from './mcp/upstream.js';
 import { createGatewayMcp } from './mcp/server.js';
 import { createApiRouter } from './http/api.js';
+import { createOAuthRouter } from './http/oauth-routes.js';
 import { StoreProvisioner } from './stores/provisioner.js';
 import { HostedServerManager } from './stores/hosted.js';
 import { authenticateMcpRequest, requireAllowedHost, requireAnyAuth } from './http/auth.js';
@@ -295,6 +296,43 @@ function isShuttingDown(): boolean {
  * an anonymous scrape, and a scraper being throttled into gaps is worse than the
  * load of one indexed query every few seconds.
  */
+/*
+ * OAuth 2.1, when enabled.
+ *
+ * Mounted at the ROOT, not under /api, because the discovery paths are fixed by
+ * RFC 9728 and RFC 8414: a client looks for /.well-known/oauth-protected-resource
+ * at the origin and nowhere else. Registered before the dashboard's catch-all so
+ * those paths are not swallowed by the static handler.
+ *
+ * Not mounted at all when disabled, so the endpoints 404 rather than existing
+ * and failing. A client that cannot discover an authorization server falls back
+ * to an API key, which works; one that discovers a broken flow does not.
+ */
+if (cfg.oauth.enabled) {
+  /*
+   * BOTH body parsers, which is not redundant.
+   *
+   * OAuth mixes encodings by design: the token and authorize endpoints are
+   * application/x-www-form-urlencoded, as OAuth 2.1 requires, while dynamic
+   * client registration (RFC 7591) is application/json. Mounting only the form
+   * parser left registration seeing an empty body and answering
+   * "redirect_uris is required" to a request that plainly contained them, which
+   * then failed every downstream step for want of a client_id.
+   *
+   * Scoped to this router rather than the whole app, so the 4 MB limit on /mcp
+   * and the 1 MB limit on /api stay as they are.
+   */
+  app.use(
+    express.urlencoded({ extended: false, limit: '64kb' }),
+    express.json({ limit: '64kb' }),
+    createOAuthRouter({ cfg, db }),
+  );
+  log.info('oauth enabled', {
+    issuer: cfg.oauth.publicUrl,
+    resource: `${cfg.oauth.publicUrl}/mcp`,
+  });
+}
+
 app.get('/metrics', createMetricsHandler(db));
 
 app.get('/readyz', async (_req, res) => {

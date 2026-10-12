@@ -136,6 +136,27 @@ llm:
   baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai"
   maxToolRounds: 6
 
+# ------------------------------------------------------- OAuth (stand-out)
+
+# OAuth 2.1, per the MCP authorization specification.
+#
+# OFF by default. Per-user hashed revocable API keys already satisfy the
+# mandatory credential requirement; this adds a browser login on top, which the
+# spec frames as "replace or complement". With it off the discovery documents are
+# not served and the endpoints 404, so an OAuth-capable client falls back to a
+# key rather than starting a flow that cannot finish.
+#
+# publicUrl is REQUIRED when enabled and the gateway refuses to start without it.
+# It is the issuer, it forms the canonical resource URI every token is bound to,
+# and it is the origin clients are redirected back from. None of that is
+# inferable from inside a pod, and a wrong value fails every request with an
+# audience mismatch, which is correct but opaque.
+oauth:
+  enabled: false
+  # e.g. https://app.example.com  (no trailing slash). Locally this is
+  # http://app.localtest.me:8080
+  publicUrl: ""
+
 # --------------------------------------------- hosted MCP servers (stand-out)
 
 # Letting an admin add a server by CONTAINER IMAGE instead of a URL.

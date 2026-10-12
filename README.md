@@ -267,12 +267,13 @@ The brief asks for a list of which optional items were attempted and where to
 find them. This is that list, including the four that were not attempted and the
 places where an item is only partly done.
 
-### Attempted: the bonus section, and five of the nine stand-out items
+### Attempted: the bonus section, and all nine stand-out items
 
-Done and verified: **2** tool permissions, **6** security hardening, **7**
-scaling, **8** observability, **9** upgrades and rollback. **1** VPS deployment
-is prepared and render-verified but has not run on a real server. **3**, **4**
-and **5** were not attempted, with the reasoning at the end.
+Done and verified on the live cluster: **2** tool permissions, **3** OAuth,
+**4** handling many tools, **5** hosted servers by image, **6** security
+hardening, **7** scaling, **8** observability, **9** upgrades and rollback.
+**1** VPS deployment is prepared and renders clean against the production values
+but has not run on a real server, because that needs one.
 
 **The multi-store provisioning bonus.** Off by default; turn it on with
 `stores.enabled=true` in the platform values, which is also what creates the
@@ -393,15 +394,92 @@ The other half of observability was already there: every upstream carries a
 rather than by `instanceof`, which is what makes a failure legible rather than
 generic.
 
+**3. OAuth on the gateway.** OAuth 2.1 per the MCP authorization specification,
+with the gateway as BOTH the protected resource and the authorization server.
+The spec allows that, and here it is the only sensible arrangement: this service
+already owns the accounts, the sessions and the roles.
+
+What the spec requires of a server, and where each is met:
+
+| Requirement | Where |
+| --- | --- |
+| MUST implement RFC 9728 Protected Resource Metadata | `/.well-known/oauth-protected-resource` |
+| MUST provide RFC 8414 or OIDC discovery | served at BOTH well-known paths, since clients try either |
+| MUST validate the token audience (RFC 8707) | a token issued for another resource is refused even though we minted it |
+| MUST NOT accept or transit other tokens | opaque tokens, looked up in our own table; nothing is ever forwarded upstream |
+| MUST be OAuth 2.1 | S256 PKCE only, no implicit grant, no client secrets |
+| SHOULD support Client ID Metadata Documents | preferred over DCR, which this revision deprecates |
+| SHOULD emit `iss` (RFC 9207) and advertise it | both, together, so the pair cannot drift |
+| 401 vs 403 | 401 for an invalid token, 403 with `insufficient_scope` for a valid one |
+
+Tokens are opaque rather than JWTs. Being both roles, validation is a database
+lookup, so a JWT would add a signing key to generate, rotate and protect in
+exchange for nothing, and it could not be revoked before expiry. Opaque tokens
+revoke on the next call.
+
+Consent reuses the dashboard session rather than building a second login, and the
+consent page is server-rendered with no JavaScript, because it must work before
+any bundle loads and it is the one screen where what the user sees has to be
+exactly what they approve.
+
+It **complements** API keys rather than replacing them: the same `/mcp` endpoint
+accepts an API key, an OAuth token or a dashboard session cookie, which is
+verified by a test that uses a key and a token against the same endpoint in one
+run.
+
+28 conformance assertions pass (`scripts/verify-oauth.sh`), including the
+negative ones that matter: `plain` PKCE refused, a foreign `resource` refused at
+authorize time, an unregistered `redirect_uri` answered with 400 and never
+redirected to, a wrong `code_verifier` refused, a replayed code refused, a
+rotated refresh token dead, and a revoked token failing on the very next call.
+
+**4. Handling many tools.** Progressive disclosure. Above
+`gateway.toolSearchThreshold`, `tools/list` returns three meta-tools instead of
+the catalogue: `gateway__search_tools`, `gateway__describe_tool` and
+`gateway__call_tool`. Tool definitions are sent to the model on every turn before
+it has decided anything, so a large catalogue is a per-turn tax; published
+measurements put 58 tools at roughly 55,000 tokens.
+
+A threshold rather than a mode, because the trade reverses: below it, listing
+every tool costs less than the round trip a search adds. It belongs at the
+gateway rather than the client because a client can only defer what the server
+makes deferrable, and the common MCP clients take `tools/list` at face value.
+
+`gateway__call_tool` does NOT call upstreams itself. The `tools/call` handler body
+was extracted into one `executeToolCall` function and both go through it, so the
+policy check, the deny list, the timeout and the audit row are shared by
+construction rather than by remembering. The evidence is in the audit log: an
+indirect call records the real tool name, not `gateway__call_tool`. Search and
+describe read only what the caller's role can already see, and describe gives the
+same answer for "does not exist" and "not yours".
+
+Ranking is weighted term matching over name, title and description, not
+embeddings. 14 tests pin the ordering, because a search returning the ten least
+relevant tools would still look like a successful call. Writing them found that
+searching "products" scored `create_product` at zero, since the plural does not
+substring-match the singular.
+
+**5. Hosted MCP servers by container image.** `POST /api/servers` takes `image`
+in place of `url`, and the platform installs `charts/hosted-mcp`, derives the
+address of the Service it created and registers that. Deleting removes the
+release first, then the registration.
+
+The image is a string someone typed into a form, so the pod gets no egress unless
+explicitly granted, ingress from the gateway's namespace only, a read-only root
+filesystem, all capabilities dropped, no ServiceAccount token and explicit
+limits. Not done, and said rather than implied: no image signature verification
+and no seccomp profile beyond the runtime default.
+
+Verified by adding the reference server by image rather than URL: Deployment,
+Service and NetworkPolicy created, registered connected with 13 tools discovered
+and 11 visible because the existing hazardous-tool denials applied with no
+special handling, unreachable from an unrelated namespace, and delete left zero
+of everything.
+
 ### Not attempted
 
-- **3. OAuth on the gateway.** API keys are hashed, revocable and per-user, which
-  meets the mandatory requirement; the browser-login flow from the MCP
-  authorization specification is not implemented.
-- **4. Handling many tools.** With four upstreams and 31 tools, a search-then-execute
-  indirection would have been a solution to a problem this deployment does not
-  have yet. The tool list *is* already filtered per role, which reduces it.
-- **5. Hosted MCP servers by container image.** Admins add servers by URL only.
+Nothing. All nine stand-out items have been attempted; item 1 is the only one
+prepared rather than demonstrated, because it needs a server to deploy to.
 
 ---
 

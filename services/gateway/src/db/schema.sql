@@ -235,6 +235,83 @@ CREATE TABLE IF NOT EXISTS stores (
 CREATE INDEX IF NOT EXISTS stores_status_idx ON stores (status);
 CREATE INDEX IF NOT EXISTS stores_owner_idx  ON stores (owner_user_id);
 
+-- OAuth 2.1, for the MCP authorization specification.
+--
+-- The gateway is BOTH the resource server and the authorization server. That is
+-- unusual for OAuth and correct here: it already owns the user accounts, the
+-- sessions and the roles, so a separate authorization server would need all of
+-- that replicated and kept in step. The spec explicitly allows it ("It may be
+-- hosted with the resource server or a separate entity").
+--
+-- TOKENS ARE OPAQUE, NOT JWTs
+--
+-- Because we are both roles, validating a token is a local lookup rather than a
+-- signature check, so a JWT would add a signing key to generate, rotate and
+-- protect in exchange for nothing. Opaque tokens also revoke instantly, which a
+-- self-contained JWT cannot. Stored as a SHA-256 hash for the same reason API
+-- keys are: a database dump must not yield usable credentials.
+CREATE TABLE IF NOT EXISTS oauth_clients (
+  client_id     TEXT PRIMARY KEY,
+  client_name   TEXT,
+  -- Exact-match only, never a prefix or a wildcard. Open redirection is the
+  -- classic OAuth flaw and loose redirect matching is how it happens.
+  redirect_uris TEXT[] NOT NULL,
+  -- How this client came to exist:
+  --   'cimd'      its client_id is an https URL serving a metadata document
+  --   'dcr'       it registered dynamically (RFC 7591, deprecated but allowed)
+  --   'static'    an operator pre-registered it
+  source        TEXT NOT NULL CHECK (source IN ('cimd', 'dcr', 'static')),
+  -- Public clients only. A confidential client would need a secret, and every
+  -- MCP client this is for is a desktop or CLI application that cannot keep one.
+  -- PKCE is what protects the code instead.
+  created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_seen_at  TIMESTAMPTZ
+);
+
+-- Authorization codes. Single use, short lived, PKCE-bound.
+CREATE TABLE IF NOT EXISTS oauth_codes (
+  code_hash      TEXT PRIMARY KEY,
+  client_id      TEXT NOT NULL,
+  user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  redirect_uri   TEXT NOT NULL,
+  -- S256 only. OAuth 2.1 forbids `plain`, and accepting it would let anyone who
+  -- intercepts the code also complete the exchange.
+  code_challenge TEXT NOT NULL,
+  scope          TEXT NOT NULL,
+  -- RFC 8707. The audience the resulting token is bound to, recorded at
+  -- authorization time so the token request cannot widen it.
+  resource       TEXT NOT NULL,
+  expires_at     TIMESTAMPTZ NOT NULL,
+  -- Set when exchanged. The row is kept rather than deleted so a replay is
+  -- detectable as a replay rather than looking like an unknown code.
+  used_at        TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS oauth_codes_expiry_idx ON oauth_codes (expires_at);
+
+-- Access and refresh tokens.
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+  id             TEXT PRIMARY KEY,
+  token_hash     TEXT NOT NULL UNIQUE,
+  refresh_hash   TEXT UNIQUE,
+  client_id      TEXT NOT NULL,
+  user_id        TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope          TEXT NOT NULL,
+  -- The audience. A token presented to a resource other than this one is
+  -- rejected, which is the whole point of RFC 8707: a stolen token cannot be
+  -- replayed against a different MCP server.
+  resource       TEXT NOT NULL,
+  expires_at     TIMESTAMPTZ NOT NULL,
+  -- Revocation is immediate because the token is opaque and looked up every
+  -- time. There is no window in which a revoked token still verifies.
+  revoked_at     TIMESTAMPTZ,
+  created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+  last_used_at   TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS oauth_tokens_hash_idx    ON oauth_tokens (token_hash);
+CREATE INDEX IF NOT EXISTS oauth_tokens_refresh_idx ON oauth_tokens (refresh_hash);
+CREATE INDEX IF NOT EXISTS oauth_tokens_user_idx    ON oauth_tokens (user_id);
+
 -- Applied idempotently on every boot, so an existing deployment picks up
 -- columns added after it was first installed.
 --

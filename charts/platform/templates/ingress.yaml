@@ -61,6 +61,49 @@ spec:
                 name: {{ include "platform.gateway.service" . }}
                 port:
                   number: 8080
+{{- if .Values.oauth.enabled }}
+          {{/*
+            OAuth has to be reachable at the PUBLIC ORIGIN, not under /api.
+            RFC 9728 and RFC 8414 fix the discovery paths: a client looks for
+            /.well-known/oauth-protected-resource at the origin and nowhere
+            else, so these cannot be moved behind a prefix.
+
+            Without these rules every OAuth path falls through to the `/` rule
+            and is answered by the dashboard's nginx. That failure is
+            particularly misleading: discovery returns 200 with the dashboard's
+            index.html instead of JSON, and every POST returns 405, so it looks
+            like a broken gateway rather than a routing gap. Found exactly that
+            way.
+          */}}
+          - path: /.well-known/oauth-protected-resource
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "platform.gateway.service" . }}
+                port:
+                  number: 8080
+          - path: /.well-known/oauth-authorization-server
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "platform.gateway.service" . }}
+                port:
+                  number: 8080
+          - path: /.well-known/openid-configuration
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "platform.gateway.service" . }}
+                port:
+                  number: 8080
+          - path: /oauth
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "platform.gateway.service" . }}
+                port:
+                  number: 8080
+{{- end }}
           - path: /
             pathType: Prefix
             backend:

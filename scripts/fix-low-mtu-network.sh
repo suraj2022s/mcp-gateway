@@ -164,7 +164,20 @@ if [[ ! -x "$KUBECTL" ]]; then
   for c in /home/*/.local/bin/kubectl; do [[ -x "$c" ]] && KUBECTL="$c" && break; done
 fi
 
-if [[ -x "$KUBECTL" ]]; then
+# A kubeconfig as well as the binary.
+#
+# This script has to run as root to change interfaces and iptables, and root has
+# no kubeconfig: the cluster was created by an ordinary user. Without this the
+# verification step ran kubectl successfully, connected to nothing, found no pod
+# and printed "skipping" — a silent skip that hid whether the fix had worked at
+# all, which is the one thing this step exists to report.
+if [[ -z "${KUBECONFIG:-}" || ! -r "${KUBECONFIG:-}" ]]; then
+  for c in /root/.kube/config /home/*/.kube/config; do
+    if [[ -r "$c" ]]; then export KUBECONFIG="$c"; break; fi
+  done
+fi
+
+if [[ -x "$KUBECTL" && -n "${KUBECONFIG:-}" ]]; then
   POD="$("$KUBECTL" -n urumi get pods -l app.kubernetes.io/component=gateway \
     -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)"
   if [[ -n "$POD" ]]; then
@@ -185,7 +198,13 @@ if [[ -x "$KUBECTL" ]]; then
     say "    no gateway pod found; skipping"
   fi
 else
-  say "    kubectl not found as this user; skipping the pod check"
+  # Loud, not silent. A verification step that quietly skips is worse than no
+  # verification step, because the output then looks like success.
+  say "    CANNOT VERIFY: kubectl=${KUBECTL:-not found} kubeconfig=${KUBECONFIG:-none}"
+  say "    The MTU and iptables changes above were applied; this only means the"
+  say "    pod-level check did not run. Re-check by hand with:"
+  say "      kubectl -n urumi exec deploy/urumi-platform-gateway -c gateway -- \\"
+  say "        node -e \"fetch('https://api.anthropic.com/v1/models').then(r=>console.log(r.status)).catch(e=>console.log('FAIL',e.cause?.code))\""
 fi
 
 say ""

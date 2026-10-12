@@ -119,6 +119,43 @@ export interface StoreRow {
   updated_at: Date;
 }
 
+/** A registered OAuth client. See oauth_clients in schema.sql. */
+export interface OAuthClientRow {
+  client_id: string;
+  client_name: string | null;
+  redirect_uris: string[];
+  source: 'cimd' | 'dcr' | 'static';
+  created_at: Date;
+  last_seen_at: Date | null;
+}
+
+export interface OAuthCodeRow {
+  code_hash: string;
+  client_id: string;
+  user_id: string;
+  redirect_uri: string;
+  code_challenge: string;
+  scope: string;
+  resource: string;
+  expires_at: Date;
+  used_at: Date | null;
+  created_at: Date;
+}
+
+export interface OAuthTokenRow {
+  id: string;
+  token_hash: string;
+  refresh_hash: string | null;
+  client_id: string;
+  user_id: string;
+  scope: string;
+  resource: string;
+  expires_at: Date;
+  revoked_at: Date | null;
+  created_at: Date;
+  last_used_at: Date | null;
+}
+
 export class Db {
   private readonly pool: pg.Pool;
 
@@ -275,6 +312,200 @@ export class Db {
 
   async findUpstreamBySlug(slug: string): Promise<UpstreamRow | undefined> {
     return this.one<UpstreamRow>('SELECT * FROM upstream_servers WHERE slug = $1', [slug]);
+  }
+
+  // ------------------------------------------------------------------- oauth
+
+  async findOAuthClient(clientId: string): Promise<OAuthClientRow | undefined> {
+    return this.one<OAuthClientRow>('SELECT * FROM oauth_clients WHERE client_id = $1', [clientId]);
+  }
+
+  /**
+   * Record a client, refreshing its redirect URIs if it already exists.
+   *
+   * Upsert rather than insert, because a Client ID Metadata Document is the live
+   * source of truth for that client: re-reading it on each authorization is the
+   * point of the mechanism, and a cached copy that has gone stale would reject a
+   * redirect URI the client legitimately added.
+   */
+  async upsertOAuthClient(input: {
+    clientId: string;
+    clientName?: string;
+    redirectUris: string[];
+    source: 'cimd' | 'dcr' | 'static';
+  }): Promise<OAuthClientRow> {
+    const row = await this.one<OAuthClientRow>(
+      `INSERT INTO oauth_clients (client_id, client_name, redirect_uris, source, last_seen_at)
+       VALUES ($1,$2,$3,$4, now())
+       ON CONFLICT (client_id) DO UPDATE
+         SET client_name   = COALESCE(EXCLUDED.client_name, oauth_clients.client_name),
+             redirect_uris = EXCLUDED.redirect_uris,
+             last_seen_at  = now()
+       RETURNING *`,
+      [input.clientId, input.clientName ?? null, input.redirectUris, input.source],
+    );
+    if (!row) throw new Error('failed to record the oauth client');
+    return row;
+  }
+
+  async createOAuthCode(input: {
+    codeHash: string;
+    clientId: string;
+    userId: string;
+    redirectUri: string;
+    codeChallenge: string;
+    scope: string;
+    resource: string;
+    expiresAt: Date;
+  }): Promise<void> {
+    await this.query(
+      `INSERT INTO oauth_codes
+         (code_hash, client_id, user_id, redirect_uri, code_challenge, scope, resource, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [
+        input.codeHash,
+        input.clientId,
+        input.userId,
+        input.redirectUri,
+        input.codeChallenge,
+        input.scope,
+        input.resource,
+        input.expiresAt,
+      ],
+    );
+  }
+
+  /**
+   * Claim an authorization code, atomically and once.
+   *
+   * The UPDATE ... WHERE used_at IS NULL ... RETURNING is the whole of the
+   * single-use guarantee. Reading the row, checking `used_at` and then writing it
+   * would let two simultaneous exchanges both pass the check, which is precisely
+   * the code-replay attack PKCE is meant to make useless and this makes
+   * impossible. The row is kept rather than deleted so a replay is identifiable
+   * as a replay instead of looking like an unknown code.
+   */
+  async claimOAuthCode(codeHash: string): Promise<OAuthCodeRow | undefined> {
+    return this.one<OAuthCodeRow>(
+      `UPDATE oauth_codes
+          SET used_at = now()
+        WHERE code_hash = $1 AND used_at IS NULL AND expires_at > now()
+        RETURNING *`,
+      [codeHash],
+    );
+  }
+
+  /** For telling "already used" apart from "never existed", in the log only. */
+  async findOAuthCode(codeHash: string): Promise<OAuthCodeRow | undefined> {
+    return this.one<OAuthCodeRow>('SELECT * FROM oauth_codes WHERE code_hash = $1', [codeHash]);
+  }
+
+  async createOAuthToken(input: {
+    id: string;
+    tokenHash: string;
+    refreshHash: string | null;
+    clientId: string;
+    userId: string;
+    scope: string;
+    resource: string;
+    expiresAt: Date;
+  }): Promise<void> {
+    await this.query(
+      `INSERT INTO oauth_tokens
+         (id, token_hash, refresh_hash, client_id, user_id, scope, resource, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [
+        input.id,
+        input.tokenHash,
+        input.refreshHash,
+        input.clientId,
+        input.userId,
+        input.scope,
+        input.resource,
+        input.expiresAt,
+      ],
+    );
+  }
+
+  /**
+   * Look up an access token and the user it belongs to.
+   *
+   * Expiry and revocation are in the WHERE clause rather than checked afterwards,
+   * so there is no path on which a caller forgets to check them.
+   */
+  async findOAuthTokenByHash(
+    tokenHash: string,
+  ): Promise<(OAuthTokenRow & { email: string; role: Role }) | undefined> {
+    return this.one<OAuthTokenRow & { email: string; role: Role }>(
+      `SELECT t.*, u.email, u.role
+         FROM oauth_tokens t
+         JOIN users u ON u.id = t.user_id
+        WHERE t.token_hash = $1
+          AND t.revoked_at IS NULL
+          AND t.expires_at > now()`,
+      [tokenHash],
+    );
+  }
+
+  async findOAuthTokenByRefresh(
+    refreshHash: string,
+  ): Promise<OAuthTokenRow | undefined> {
+    return this.one<OAuthTokenRow>(
+      `SELECT * FROM oauth_tokens
+        WHERE refresh_hash = $1 AND revoked_at IS NULL`,
+      [refreshHash],
+    );
+  }
+
+  async touchOAuthToken(id: string): Promise<void> {
+    await this.query('UPDATE oauth_tokens SET last_used_at = now() WHERE id = $1', [id]);
+  }
+
+  async revokeOAuthToken(id: string): Promise<void> {
+    await this.query('UPDATE oauth_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL', [id]);
+  }
+
+  /** Revoke by either token, so a client can revoke whichever one it holds. */
+  async revokeOAuthTokenByHash(hash: string): Promise<boolean> {
+    const row = await this.one<{ id: string }>(
+      `UPDATE oauth_tokens SET revoked_at = now()
+        WHERE (token_hash = $1 OR refresh_hash = $1) AND revoked_at IS NULL
+        RETURNING id`,
+      [hash],
+    );
+    return Boolean(row);
+  }
+
+  async listOAuthTokensForUser(userId: string): Promise<OAuthTokenRow[]> {
+    return this.query<OAuthTokenRow>(
+      `SELECT * FROM oauth_tokens
+        WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > now()
+        ORDER BY created_at DESC`,
+      [userId],
+    );
+  }
+
+  /**
+   * Delete spent and expired OAuth rows.
+   *
+   * Codes and tokens accumulate forever otherwise, and unlike the audit log they
+   * have no evidentiary value once dead. Run from the same loop as the health
+   * probe rather than as a separate scheduler.
+   */
+  async pruneOAuth(): Promise<{ codes: number; tokens: number }> {
+    const c = await this.query<{ n: string }>(
+      `WITH d AS (DELETE FROM oauth_codes WHERE expires_at < now() - interval '1 hour' RETURNING 1)
+       SELECT count(*)::text AS n FROM d`,
+    );
+    const t = await this.query<{ n: string }>(
+      `WITH d AS (
+         DELETE FROM oauth_tokens
+          WHERE (expires_at < now() - interval '7 days')
+             OR (revoked_at IS NOT NULL AND revoked_at < now() - interval '7 days')
+          RETURNING 1)
+       SELECT count(*)::text AS n FROM d`,
+    );
+    return { codes: Number(c[0]?.n ?? 0), tokens: Number(t[0]?.n ?? 0) };
   }
 
   // ------------------------------------------------------------------ stores

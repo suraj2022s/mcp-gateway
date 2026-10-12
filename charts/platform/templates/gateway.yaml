@@ -171,6 +171,12 @@ spec:
               value: {{ include "platform.seedServers" . | quote }}
             - name: STORES_ENABLED
               value: {{ .Values.stores.enabled | quote }}
+            - name: OAUTH_ENABLED
+              value: {{ .Values.oauth.enabled | quote }}
+{{- if .Values.oauth.enabled }}
+            - name: OAUTH_PUBLIC_URL
+              value: {{ required "oauth.publicUrl is required when oauth.enabled is true. It is the issuer and the audience every token is bound to, and it cannot be inferred inside the cluster. Set it to the externally reachable base URL, e.g. https://app.example.com" .Values.oauth.publicUrl | quote }}
+{{- end }}
             - name: HOSTED_SERVERS_ENABLED
               value: {{ .Values.hosted.enabled | quote }}
 {{- if .Values.hosted.enabled }}

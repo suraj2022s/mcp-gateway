@@ -23,6 +23,7 @@ import type { Request, Response, NextFunction } from 'express';
 import type { AuthInfo } from '@modelcontextprotocol/server';
 import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
+import { challenge, resourceMatches, scopeSatisfies, sha256, SCOPE_READ } from '../auth/oauth.js';
 import { bearerFromHeader, hashApiKey, hashesEqual, keyLookupPrefix, KEY_PREFIX } from '../auth/keys.js';
 import { hashSessionToken } from '../auth/password.js';
 import type { GatewayPrincipal } from '../mcp/server.js';
@@ -158,10 +159,24 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
 /**
  * Authentication for the MCP endpoint itself.
  *
- * Returns the principal, or writes the 401 and returns undefined. The
- * WWW-Authenticate header deliberately omits `resource_metadata`: advertising
- * it would send OAuth-capable clients off to discover an authorization server
- * we do not run, turning a clear "bad key" into a confusing discovery failure.
+ * Returns the principal, or writes the 401 and returns undefined.
+ *
+ * THREE CREDENTIALS, ONE ENDPOINT
+ *
+ *   an API key          the mandatory per-user credential, hashed and revocable
+ *   an OAuth token      when cfg.oauth.enabled, per the MCP authorization spec
+ *   a session cookie    the dashboard chat agent, which is just another client
+ *
+ * A bearer token could be either an API key or an OAuth access token, and they
+ * are indistinguishable by shape, so both are tried. The API key first, because
+ * it is the cheaper lookup and the commoner case.
+ *
+ * `resource_metadata` is included in the WWW-Authenticate header ONLY when OAuth
+ * is enabled. RFC 9728 makes it the sole way a client discovers the
+ * authorization server, so omitting it would leave a well-behaved client with
+ * nowhere to go. Advertising it when OAuth is OFF would be worse: the client
+ * would discover a flow that cannot complete, turning a clear "bad key" into a
+ * confusing discovery failure.
  */
 export async function authenticateMcpRequest(
   db: Db,
@@ -174,10 +189,24 @@ export async function authenticateMcpRequest(
   if (bearer) {
     const p = await principalFromApiKey(db, cfg, bearer);
     if (p) return p;
+
+    if (cfg.oauth.enabled) {
+      const viaOAuth = await principalFromOAuthToken(db, cfg, bearer, res);
+      // undefined with the response already written means the token WAS an
+      // OAuth token and failed a specific check, which has its own 401 or 403.
+      if (viaOAuth === 'handled') return undefined;
+      if (viaOAuth) return viaOAuth;
+    }
+
     res
       .status(401)
-      .set('WWW-Authenticate', 'Bearer error="invalid_token", error_description="unknown or revoked API key"')
-      .json({ error: 'invalid or revoked API key' });
+      .set(
+        'WWW-Authenticate',
+        cfg.oauth.enabled
+          ? challenge(cfg, { error: 'invalid_token', scope: SCOPE_READ, description: 'unknown or revoked credential' })
+          : 'Bearer error="invalid_token", error_description="unknown or revoked API key"',
+      )
+      .json({ error: 'invalid or revoked credential' });
     return undefined;
   }
 
@@ -191,9 +220,94 @@ export async function authenticateMcpRequest(
 
   res
     .status(401)
-    .set('WWW-Authenticate', 'Bearer error="invalid_request", error_description="an API key is required"')
-    .json({ error: 'an API key is required' });
+    .set(
+      'WWW-Authenticate',
+      cfg.oauth.enabled
+        ? // With OAuth on, this is the challenge that STARTS the flow: the client
+          // reads resource_metadata, discovers the authorization server and
+          // authorizes. Without it an OAuth-capable client cannot begin.
+          challenge(cfg, { scope: SCOPE_READ, description: 'authorization required' })
+        : 'Bearer error="invalid_request", error_description="an API key is required"',
+    )
+    .json({ error: cfg.oauth.enabled ? 'authorization required' : 'an API key is required' });
   return undefined;
+}
+
+/**
+ * Validate an OAuth access token, per the spec's requirements for a resource
+ * server.
+ *
+ * Returns a principal, the string 'handled' when it has written its own error
+ * response, or undefined when the token simply is not one of ours and the caller
+ * should carry on.
+ *
+ * The audience check is the load-bearing one. The spec is explicit: a server
+ * "MUST validate that access tokens were issued specifically for them as the
+ * intended audience" and "MUST NOT accept or transit any other tokens". Without
+ * it, a token a user issued for a different MCP server would work here, which is
+ * exactly the confused-deputy problem RFC 8707 exists to prevent.
+ */
+async function principalFromOAuthToken(
+  db: Db,
+  cfg: Config,
+  bearer: string,
+  res: Response,
+): Promise<GatewayPrincipal | 'handled' | undefined> {
+  const row = await db.findOAuthTokenByHash(sha256(bearer));
+  if (!row) return undefined; // not an OAuth token of ours; let the caller 401
+
+  // Audience. A token issued for another resource is refused even though it is
+  // a token we minted and it has not expired.
+  if (!resourceMatches(cfg, row.resource)) {
+    res
+      .status(401)
+      .set(
+        'WWW-Authenticate',
+        challenge(cfg, {
+          error: 'invalid_token',
+          description: 'this token was issued for a different resource',
+        }),
+      )
+      .json({ error: 'the token audience does not match this server' });
+    return 'handled';
+  }
+
+  // Scope. Listing and calling need mcp:read at minimum; the per-tool write
+  // check happens in the policy engine, which already knows which tools write.
+  if (!scopeSatisfies(row.scope, SCOPE_READ)) {
+    // 403 with insufficient_scope, not 401: the credential is valid and the
+    // permission is not, and the spec distinguishes them precisely so a client
+    // knows to step up rather than to reauthenticate from scratch.
+    res
+      .status(403)
+      .set(
+        'WWW-Authenticate',
+        challenge(cfg, {
+          error: 'insufficient_scope',
+          scope: SCOPE_READ,
+          description: 'this token cannot be used to list or call tools',
+        }),
+      )
+      .json({ error: 'insufficient scope' });
+    return 'handled';
+  }
+
+  void db.touchOAuthToken(row.id).catch(() => undefined);
+
+  return {
+    userId: row.user_id,
+    userEmail: row.email,
+    role: row.role,
+    // Null because this is not an API key. The audit row still carries the user,
+    // so the call is attributable; `actor` says how it arrived.
+    apiKeyId: null,
+    actor: 'mcp',
+    // Carried so the policy layer and the audit log can tell an OAuth caller
+    // from a key holder without inspecting the credential again.
+    authMethod: 'oauth',
+    oauthClientId: row.client_id,
+    oauthScope: row.scope,
+  };
 }
 
 /**
