@@ -31,10 +31,19 @@ on:
 permissions:
   contents: read
 
+# The runner image is PINNED, not `ubuntu-latest`.
+#
+# GitHub migrates the ubuntu-latest label to Ubuntu 26 from 19 October 2026, and
+# the runner image is where helm, kubectl, python and node come from. A label
+# that silently changes underneath the build is the one thing this suite cannot
+# assert against: the same commit would stop giving the same answer, which is
+# precisely the property the job split below exists to protect. Bump this
+# deliberately, having watched a run go green on the new image.
+
 jobs:
   unit:
     name: unit tests and types
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -70,7 +79,7 @@ jobs:
 
   manifests:
     name: rendered manifests and traceability
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -94,7 +103,7 @@ jobs:
 
   fresh-clone:
     name: the committed tree works elsewhere
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       # Full history: the check clones this working copy, and a shallow
       # checkout makes that clone behave differently from a real one.
