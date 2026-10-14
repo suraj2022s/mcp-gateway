@@ -23,7 +23,6 @@ import { log, setLogLevel } from './log.js';
 import { encryptSecret } from './crypto/secretbox.js';
 import { Db } from './db/index.js';
 import { PolicyEngine, isWriteTool, isAlwaysDenied } from './auth/policy.js';
-import type { ToolHints } from './auth/policy.js';
 import { UpstreamManager } from './mcp/upstream.js';
 import { createGatewayMcp } from './mcp/server.js';
 import { createApiRouter } from './http/api.js';
@@ -216,7 +215,7 @@ async function seedMemberReadOnlyDefault(): Promise<void> {
   const writeTools = [
     ...new Set(
       catalog
-        .filter((c) => isWriteTool(c.exposed_name, c.annotations as ToolHints | null))
+        .filter((c) => isWriteTool(c.exposed_name, c.annotations))
         .map((c) => c.exposed_name),
     ),
   ];
@@ -486,7 +485,7 @@ app.post('/api/chat', requireAnyAuth(db, cfg), rateLimit(limiter), async (req, r
           if (cookie) headers.set('cookie', cookie);
           const authz = req.headers.authorization;
           if (authz) headers.set('authorization', authz);
-          return fetch(input as Parameters<typeof fetch>[0], { ...init, headers });
+          return fetch(input, { ...init, headers });
         },
       },
     );

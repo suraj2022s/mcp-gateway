@@ -43,10 +43,8 @@ import { log } from '../log.js';
 import { PolicyEngine } from '../auth/policy.js';
 import { isWriteTool } from '../auth/policy.js';
 import { SCOPE_WRITE, scopeSatisfies } from '../auth/oauth.js';
-import type { ToolHints } from '../auth/policy.js';
 import { UpstreamManager, describeUpstreamError } from './upstream.js';
 import {
-  META_SLUG,
   META_TOOL_NAMES,
   SEARCH_TOOLS,
   DESCRIBE_TOOL,
@@ -157,7 +155,7 @@ export function createGatewayMcp(
     if (who.authMethod === 'oauth' && !scopeSatisfies(who.oauthScope ?? '', SCOPE_WRITE)) {
       // The catalogue row carries the upstream's own annotations, so the
       // classifier gets its best signal rather than falling back to the name.
-      return allowed.filter((t) => !isWriteTool(t.exposed_name, t.annotations as ToolHints | null));
+      return allowed.filter((t) => !isWriteTool(t.exposed_name, t.annotations));
     }
     return allowed;
   }
@@ -174,7 +172,7 @@ export function createGatewayMcp(
         ? (schema as Record<string, unknown>)
         : {};
     if (base.type === undefined) {
-      return { ...base, type: 'object' } as Tool['inputSchema'];
+      return { ...base, type: 'object' };
     }
     return base as Tool['inputSchema'];
   }
@@ -243,7 +241,7 @@ export function createGatewayMcp(
               ...(t.output_schema
                 ? { outputSchema: passthroughSchema(t.output_schema) }
                 : {}),
-              ...(t.annotations ? { annotations: t.annotations as Tool['annotations'] } : {}),
+              ...(t.annotations ? { annotations: t.annotations } : {}),
             }),
           )
           .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
@@ -331,7 +329,7 @@ export function createGatewayMcp(
         const scopeWithheld =
           Boolean(exists) &&
           principal.authMethod === 'oauth' &&
-          isWriteTool(exposedName, exists?.annotations as ToolHints | null) &&
+          isWriteTool(exposedName, exists?.annotations) &&
           !scopeSatisfies(principal.oauthScope ?? '', SCOPE_WRITE);
 
         await finish(denied ? 'denied' : 'error', {
@@ -410,7 +408,7 @@ export function createGatewayMcp(
        * can only narrow what the role already allows, never widen it.
        */
       if (principal.authMethod === 'oauth') {
-        const needsWrite = isWriteTool(exposedName, entry.annotations as ToolHints | null);
+        const needsWrite = isWriteTool(exposedName, entry.annotations);
         if (needsWrite && !scopeSatisfies(principal.oauthScope ?? '', SCOPE_WRITE)) {
           await finish('denied', {
             serverId: entry.server_id,

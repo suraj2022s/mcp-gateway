@@ -14,7 +14,7 @@
 import { Router, type Request, type Response } from 'express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { Config, Role } from '../config.js';
+import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { log } from '../log.js';
 import { generateApiKey } from '../auth/keys.js';
@@ -729,7 +729,7 @@ export function createApiRouter(deps: ApiDeps): Router {
       fail(res, 409, 'a member with that email already exists');
       return;
     }
-    const user = await db.createUser(body.email, await hashPassword(body.password), body.role as Role);
+    const user = await db.createUser(body.email, await hashPassword(body.password), body.role);
     log.info('member invited', { email: user.email, role: user.role, by: req.principal?.userEmail });
     res.status(201).json({ id: user.id, email: user.email, role: user.role });
   });
@@ -853,7 +853,7 @@ export function createApiRouter(deps: ApiDeps): Router {
     if (!body) return;
 
     const row = await db.createPolicy(
-      body.role as Role,
+      body.role,
       body.serverId,
       body.exposedName,
       body.effect,

@@ -196,7 +196,7 @@ export class UpstreamManager {
       // Re-check on EVERY connection, not only at registration. A name that was
       // safe when the admin saved it can be repointed later; Obot's SSRF
       // advisory fired during background reconciliation for this reason.
-      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url;
+      const target = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input).url;
       await assertSafeUpstreamUrl(target, {
         allowSuffixes: this.cfg.upstreamAllowSuffixes,
         allowPublicHttps: this.cfg.upstreamAllowPublicHttps,
@@ -218,9 +218,9 @@ export class UpstreamManager {
       }
 
       const signals = [AbortSignal.timeout(timeoutMs)];
-      if (init?.signal) signals.push(init.signal as AbortSignal);
+      if (init?.signal) signals.push(init.signal);
 
-      return fetch(input as Parameters<typeof fetch>[0], {
+      return fetch(input, {
         ...init,
         headers,
         // Refuse redirects rather than follow them. Following a cross-origin

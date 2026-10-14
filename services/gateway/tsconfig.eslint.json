@@ -1,0 +1,24 @@
+{
+  "//": [
+    "A project file for the LINTER only, never for the build.",
+    "",
+    "tsconfig.json includes src/**/*.ts and nothing else, which is right for the",
+    "build: the tests must not end up in dist. But it means the test files are",
+    "never type-checked at all. `npm test` runs tsc over src, then executes the",
+    "tests with --experimental-strip-types, which removes the annotations without",
+    "checking them.",
+    "",
+    "That matters most for one specific mistake. `assert.ok(somePromise)` is",
+    "always truthy, so the test passes while asserting nothing whatsoever. A",
+    "type-aware linter sees it; a type stripper does not.",
+    "",
+    "So the linter gets a wider project than the compiler, and emits nothing."
+  ],
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts", "eslint.config.mjs"]
+}

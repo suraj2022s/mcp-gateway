@@ -161,7 +161,7 @@ function sortKeys(value: unknown): unknown {
   if (value === null || typeof value !== 'object') return value;
   if (Array.isArray(value)) return value.map(sortKeys);
   const out: Record<string, unknown> = {};
-  for (const k of Object.keys(value as Record<string, unknown>).sort()) {
+  for (const k of Object.keys(value).sort()) {
     out[k] = sortKeys((value as Record<string, unknown>)[k]);
   }
   return out;
@@ -181,8 +181,18 @@ export function sanitiseUpstreamText(text: string | undefined, maxLength = 2000)
   if (text === undefined) return undefined;
   const stripped = text
     // ANSI/CSI escape sequences
+    // The control characters in this pattern are the POINT of the function, not an accident:
+    // it strips terminal escapes and C0 controls out of text an UPSTREAM chose, before
+    // that text reaches an agent's context or a terminal. no-control-regex exists to
+    // catch a control character typed by mistake, so it is exactly inverted here.
+    // eslint-disable-next-line no-control-regex
     .replace(/\u001B\[[0-9;?]*[ -/]*[@-~]/g, '')
     // other C0 controls except tab and newline
+    // The control characters in this pattern are the POINT of the function, not an accident:
+    // it strips terminal escapes and C0 controls out of text an UPSTREAM chose, before
+    // that text reaches an agent's context or a terminal. no-control-regex exists to
+    // catch a control character typed by mistake, so it is exactly inverted here.
+    // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '');
   return stripped.length > maxLength ? `${stripped.slice(0, maxLength)}…[truncated]` : stripped;
 }

@@ -123,10 +123,10 @@ test('absent or malformed annotations do not throw', () => {
   // The column is JSONB and nullable, and an upstream can put anything in it.
   assert.equal(isWriteTool('srv__echo', null), false);
   assert.equal(isWriteTool('srv__echo', undefined), false);
-  assert.equal(isWriteTool('srv__echo', {} as never), false);
-  assert.equal(isWriteTool('srv__echo', { readOnlyHint: 'yes' } as never), false);
+  assert.equal(isWriteTool('srv__echo', {}), false);
+  assert.equal(isWriteTool('srv__echo', { readOnlyHint: 'yes' }), false);
   // A string "false" is not the boolean false, and must not be read as one.
-  assert.equal(isWriteTool('srv__echo', { readOnlyHint: 'false' } as never), false);
+  assert.equal(isWriteTool('srv__echo', { readOnlyHint: 'false' }), false);
 });
 
 test('the bias is towards calling things writes', () => {

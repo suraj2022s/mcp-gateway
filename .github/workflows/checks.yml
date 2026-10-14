@@ -61,6 +61,15 @@ jobs:
         working-directory: services/gateway
         run: npx tsc -p tsconfig.json --noEmit
 
+      # ESLint, type-aware and deliberately narrow: only rules that find bugs.
+      # See services/gateway/eslint.config.mjs for why the recommended preset is
+      # not used. It found a security bug on its first run -- a refresh-token TTL
+      # that was declared, imported and never applied -- via an unused-variable
+      # warning rather than the rule it was installed for.
+      - name: gateway — lint
+        working-directory: services/gateway
+        run: npm run lint
+
       - name: gateway — test
         working-directory: services/gateway
         run: npm test
