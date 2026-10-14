@@ -1,0 +1,127 @@
+# Continuous integration.
+#
+# WHAT THIS RUNS, AND WHAT IT DELIBERATELY DOES NOT
+#
+# This repository carries seven verification scripts. Three of them need a live
+# cluster (check-brief.sh, verify-e2e.sh, verify-oauth.sh) and are run by
+# `make verify` against k3d. The rest need nothing but the toolchain, and those
+# are the ones here: unit tests, the type checker, the rendered-manifest
+# assertions, the traceability map, and the committed-tree check.
+#
+# The split is on purpose. A CI run that builds images and stands up a cluster
+# takes fifteen minutes and fails for reasons that have nothing to do with the
+# commit — a registry timeout, a slow runner, an image pull. A suite that is
+# sometimes red for no reason gets ignored, and then it is worse than nothing.
+# Everything below is deterministic: same commit, same answer.
+#
+# Secrets are generated per run by `make bootstrap`, which writes random values
+# into deploy/values-secrets.yaml. That file is gitignored and nothing here ever
+# prints it. The checks only need the file to EXIST and to parse, because
+# `helm template` refuses to render without it — they assert nothing about the
+# values themselves.
+
+name: checks
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: unit tests and types
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # Separate steps per service rather than a loop, so a failure names the
+      # service in the job log without anyone having to read the output.
+      - name: gateway — install
+        working-directory: services/gateway
+        run: npm ci
+
+      - name: gateway — typecheck
+        working-directory: services/gateway
+        run: npx tsc -p tsconfig.json --noEmit
+
+      - name: gateway — test
+        working-directory: services/gateway
+        run: npm test
+
+      - name: woo-mcp — install
+        working-directory: services/woo-mcp
+        run: npm ci
+
+      - name: woo-mcp — typecheck
+        working-directory: services/woo-mcp
+        run: npx tsc -p tsconfig.json --noEmit
+
+      - name: woo-mcp — test
+        working-directory: services/woo-mcp
+        run: npm test
+
+  manifests:
+    name: rendered manifests and traceability
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned rather than relying on whatever the runner image ships, because
+      # `helm template` output is what the assertions read and a major version
+      # change there would be indistinguishable from a chart regression.
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.22.0
+
+      # Throwaway credentials. The run needs a values file that parses; it does
+      # not care what is in it.
+      - name: generate per-run secrets
+        run: make bootstrap
+
+      - name: rendered manifest assertions
+        run: python3 scripts/check-manifests.py
+
+      - name: traceability map
+        run: python3 scripts/check-traceability.py
+
+  fresh-clone:
+    name: the committed tree works elsewhere
+    runs-on: ubuntu-latest
+    steps:
+      # Full history: the check clones this working copy, and a shallow
+      # checkout makes that clone behave differently from a real one.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.22.0
+
+      # The check asserts that every tool the README names is actually present,
+      # and k3d is the one the runner image does not ship. Installing it here
+      # keeps that assertion honest instead of excusing it.
+      - name: install k3d
+        run: curl -fsSL https://raw.githubusercontent.com/k3d-io/k3d/v5.9.0/install.sh | TAG=v5.9.0 bash
+
+      - name: generate per-run secrets
+        run: make bootstrap
+
+      # Clones HEAD into a directory that has never held the project, with a
+      # scrubbed HOME, and runs what can be run without a cluster. This is the
+      # check that catches a file committed 644, an absolute path from one
+      # machine, or a tool that only works because it is installed here.
+      - name: fresh clone
+        run: bash scripts/check-fresh-clone.sh

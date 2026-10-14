@@ -1,5 +1,7 @@
 # Urumi — WooCommerce hosting with a team MCP gateway on Kubernetes
 
+[![checks](https://github.com/suraj2022s/urumi-mcp-gateway/actions/workflows/checks.yml/badge.svg)](https://github.com/suraj2022s/urumi-mcp-gateway/actions/workflows/checks.yml)
+
 A WooCommerce store, an MCP server written from scratch that exposes its products
 and orders as tools, a gateway that aggregates every registered MCP server behind
 one endpoint, and a dashboard with a chat agent that uses those tools.
