@@ -57,6 +57,37 @@ B="http://127.0.0.1:8080"
 #
 # So poll the endpoint through the ingress until it actually serves the new
 # config, rather than trusting the rollout to mean what it appears to mean.
+# WAIT FOR THE OLD POD TO LEAVE THE SERVICE'S ENDPOINTS.
+#
+# `rollout status` reports success when the NEW pod is Ready and says nothing
+# about the old one. The old pod is still in the EndpointSlice while it drains,
+# so for a few seconds after "successfully rolled out" the ingress still sends a
+# share of requests to a pod running the PREVIOUS image.
+#
+# The discovery poll below cannot catch this. It proves oauth is ENABLED, and an
+# old pod that already had oauth enabled answers it perfectly well, so a CODE
+# change walks straight past it. Observed directly: this suite reported 26 of 28
+# immediately after a rebuild and 28 of 28 a minute later, with nothing changed.
+#
+# COUNTING PODS IS THE WRONG CHECK, which the first attempt at this got wrong. A
+# terminating pod keeps its pod object for the whole termination grace period,
+# so waiting for it to disappear wastes the entire grace period and tells you
+# nothing about routing. What matters is whether it is still in the ENDPOINTS,
+# which the EndpointSlice says directly via each endpoint's terminating
+# condition.
+printf '    waiting for draining endpoints to clear'
+for _ in $(seq 1 30); do
+  DRAINING="$(kubectl -n urumi get endpointslices       -l kubernetes.io/service-name=urumi-platform-gateway       -o jsonpath='{range .items[*].endpoints[*]}{.conditions.terminating}{"
+"}{end}' 2>/dev/null       | grep -c true)"
+  if [[ "${DRAINING:-0}" == "0" ]]; then
+    printf ' ok
+'
+    break
+  fi
+  printf '.'
+  sleep 2
+done
+
 printf '    waiting for oauth discovery to answer through the ingress'
 for _ in $(seq 1 40); do
   if [[ "$(curl -s -o /dev/null -w '%{http_code}' -m 5 -H "$H"             "$B/.well-known/oauth-authorization-server" 2>/dev/null)" == "200" ]]; then
