@@ -241,7 +241,22 @@ export function createApiRouter(deps: ApiDeps): Router {
     .string()
     .regex(/^[A-Za-z_][A-Za-z0-9_]{0,62}$/, 'must be a plain environment variable name');
 
-  const upstreamInput = z
+  /*
+   * The base object, and the refined version, kept SEPARATE.
+   *
+   * PATCH builds its schema with `upstreamInput.partial().omit(...)`, and Zod
+   * throws at runtime on `.partial()` applied to a schema carrying a
+   * refinement: ".partial() cannot be used on object schemas containing
+   * refinements". Adding the either-url-or-image refine() directly to this
+   * object therefore broke editing a server with a 500, while the TYPE CHECK
+   * passed, because Zod's types permit the call that throws. Only the
+   * end-to-end suite caught it, as "disabling a server did not remove its
+   * tools" — the tools stayed because the disable request never succeeded.
+   *
+   * So: `upstreamBase` is the plain object that PATCH narrows, and
+   * `upstreamInput` is the refined one that POST validates.
+   */
+  const upstreamBase = z
     .object({
       slug: z.string().min(2).max(20),
       name: z.string().min(1).max(100),
@@ -273,10 +288,18 @@ export function createApiRouter(deps: ApiDeps): Router {
       // so a request cannot build an unbounded argv.
       command: z.array(z.string().min(1).max(500)).max(20).optional(),
       args: z.array(z.string().min(1).max(500)).max(50).optional(),
-    })
-    .refine((b) => Boolean(b.url) !== Boolean(b.image), {
-      message: 'give either a url, for a server you run, or an image, for one this platform runs',
     });
+
+  /**
+   * Exactly one of url or image.
+   *
+   * On POST only: a PATCH legitimately supplies neither, because it is editing a
+   * server whose source was fixed when it was created.
+   */
+  const upstreamInput = upstreamBase.refine(
+    (b) => Boolean(b.url) !== Boolean(b.image),
+    { message: 'give either a url, for a server you run, or an image, for one this platform runs' },
+  );
 
   router.post('/servers', auth, requireAdmin, async (req, res) => {
     const body = parseBody(upstreamInput, req, res);
@@ -401,7 +424,8 @@ export function createApiRouter(deps: ApiDeps): Router {
     }
 
     const body = parseBody(
-      upstreamInput.partial().omit({ slug: true }),
+      // upstreamBase, not upstreamInput: see the comment on the two schemas.
+      upstreamBase.partial().omit({ slug: true }),
       req,
       res,
     );

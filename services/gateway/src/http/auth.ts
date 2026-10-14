@@ -91,6 +91,7 @@ export async function principalFromApiKey(
 
     void db.touchApiKey(row.id);
     return {
+    authMethod: 'api-key',
       userId: user.id,
       userEmail: user.email,
       role: user.role,
@@ -108,6 +109,7 @@ export async function principalFromSession(
   const row = await db.findSession(hashSessionToken(token));
   if (!row) return undefined;
   return {
+    authMethod: 'session',
     userId: row.id,
     userEmail: row.email,
     role: row.role,

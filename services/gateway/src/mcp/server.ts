@@ -41,6 +41,9 @@ import type { Config, Role } from '../config.js';
 import type { Db } from '../db/index.js';
 import { log } from '../log.js';
 import { PolicyEngine } from '../auth/policy.js';
+import { isWriteTool } from '../auth/policy.js';
+import { SCOPE_WRITE, scopeSatisfies } from '../auth/oauth.js';
+import type { ToolHints } from '../auth/policy.js';
 import { UpstreamManager, describeUpstreamError } from './upstream.js';
 import {
   META_SLUG,
@@ -68,6 +71,19 @@ export interface GatewayPrincipal {
   role: Role;
   apiKeyId: string | null;
   actor: 'mcp' | 'chat';
+  /**
+   * How this caller authenticated.
+   *
+   * Declared rather than left to the index signature because the WRITE SCOPE
+   * CHECK depends on it. An API key or a dashboard session carries the user's
+   * full role; an OAuth token carries only the scopes the user approved on the
+   * consent screen, which may be narrower. Treating the two identically is
+   * exactly the bug this field exists to prevent.
+   */
+  authMethod?: 'api-key' | 'session' | 'oauth';
+  /** The granted scope string, when authMethod is 'oauth'. */
+  oauthScope?: string;
+  oauthClientId?: string;
   [key: string]: unknown;
 }
 
@@ -105,7 +121,16 @@ export function createGatewayMcp(
    * name. That is the point: a caller cannot craft a name that "parses" into a
    * server they have no access to, because parsing is not how dispatch works.
    */
-  async function visibleTools(role: Role) {
+  /**
+   * The tools this caller may see.
+   *
+   * Takes the whole principal rather than just the role, because the visible set
+   * depends on two independent things: the role, via the policy engine, and the
+   * granted OAuth scope, which can be narrower than the role. Passing only the
+   * role was the original signature and it made the scope filter impossible to
+   * express here.
+   */
+  async function visibleTools(who: GatewayPrincipal) {
     const rows = await db.listCatalog();
     const usable = rows.filter(
       (r) =>
@@ -115,10 +140,26 @@ export function createGatewayMcp(
         // looks at the diff. This is the rug-pull defence.
         !r.changed_pending,
     );
-    return policy.filter(role, usable, (r) => ({
+    const allowed = policy.filter(who.role, usable, (r) => ({
       exposedName: r.exposed_name,
       serverId: r.server_id,
     }));
+
+    /*
+     * A read-only OAuth token is not offered write tools.
+     *
+     * The stand-out requirement for tool permissions is that a restricted tool
+     * is "hidden from the tool list AND rejected if called directly". The
+     * rejection is enforced in executeToolCall; this is the hiding. Without it a
+     * client would be handed tools its token cannot use, and the model would
+     * discover that only by being refused mid-task.
+     */
+    if (who.authMethod === 'oauth' && !scopeSatisfies(who.oauthScope ?? '', SCOPE_WRITE)) {
+      // The catalogue row carries the upstream's own annotations, so the
+      // classifier gets its best signal rather than falling back to the name.
+      return allowed.filter((t) => !isWriteTool(t.exposed_name, t.annotations as ToolHints | null));
+    }
+    return allowed;
   }
 
   /**
@@ -152,7 +193,7 @@ export function createGatewayMcp(
         return { tools: [], cacheScope: 'private', ttlMs: 0 };
       }
 
-      const tools = await visibleTools(principal.role);
+      const tools = await visibleTools(principal);
 
       /*
        * Progressive disclosure, above the threshold.
@@ -261,7 +302,7 @@ export function createGatewayMcp(
       // Look the name up in the caller's OWN visible set, so an unknown tool
       // and a forbidden tool are indistinguishable to the caller. That avoids
       // turning the error into an oracle for what exists.
-      const visible = await visibleTools(principal.role);
+      const visible = await visibleTools(principal);
       const entry = visible.find((t) => t.exposed_name === exposedName);
 
       if (!entry) {
@@ -270,21 +311,69 @@ export function createGatewayMcp(
         const all = await db.listCatalog();
         const exists = all.find((t) => t.exposed_name === exposedName);
         const denied = Boolean(exists);
+
+        /*
+         * Why it was refused, told apart for the caller's benefit.
+         *
+         * A write tool withheld from a read-scoped OAuth token is a DIFFERENT
+         * problem from one the caller's role forbids, and the fixes differ: the
+         * first is solved by re-authorizing for a wider scope, the second needs
+         * an admin. Reported separately because the generic answer here used to
+         * render as "Not permitted: not permitted.", which told a caller
+         * nothing at all.
+         *
+         * The scope case is detected here rather than before the lookup on
+         * purpose: a tool outside the caller's scope is already HIDDEN from
+         * tools/list, which is what the stand-out requirement asks for, so the
+         * call arrives looking like an unknown tool and only this branch can
+         * tell the two apart.
+         */
+        const scopeWithheld =
+          Boolean(exists) &&
+          principal.authMethod === 'oauth' &&
+          isWriteTool(exposedName, exists?.annotations as ToolHints | null) &&
+          !scopeSatisfies(principal.oauthScope ?? '', SCOPE_WRITE);
+
         await finish(denied ? 'denied' : 'error', {
           serverId: exists?.server_id ?? null,
           slug: exists?.slug ?? null,
           tool: exists?.original_name ?? exposedName,
-          errorClass: denied ? 'POLICY_DENIED' : 'UNKNOWN_TOOL',
+          errorClass: scopeWithheld
+            ? 'INSUFFICIENT_SCOPE'
+            : denied
+              ? 'POLICY_DENIED'
+              : 'UNKNOWN_TOOL',
         });
 
-        if (denied && exists) {
-          const reason =
-            policy.evaluate(principal.role, {
-              exposedName,
-              serverId: exists.server_id,
-            }).reason ?? 'not permitted';
+        if (scopeWithheld) {
           return {
-            content: [{ type: 'text', text: `Not permitted: ${reason}.` }],
+            content: [
+              {
+                type: 'text',
+                text:
+                  `Not permitted: "${exposedName}" changes data, and this authorization granted ` +
+                  `only ${principal.oauthScope || 'no scopes'}. Re-authorize requesting ` +
+                  `${SCOPE_WRITE} to use it.`,
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        if (denied && exists) {
+          const reason = policy.evaluate(principal.role, {
+            exposedName,
+            serverId: exists.server_id,
+          }).reason;
+          return {
+            content: [
+              {
+                type: 'text',
+                text: reason
+                  ? `Not permitted: ${reason}.`
+                  : `Not permitted: your role (${principal.role}) may not use "${exposedName}".`,
+              },
+            ],
             isError: true,
           };
         }
@@ -299,6 +388,49 @@ export function createGatewayMcp(
           ],
           isError: true,
         };
+      }
+
+      /*
+       * The write scope, which is the half of OAuth that is easy to forget.
+       *
+       * An OAuth token carries only what the user approved on the consent
+       * screen, and that screen says plainly that `mcp:write` means "call tools
+       * that CHANGE data". If a token granted only `mcp:read` could still call a
+       * write tool, the consent screen would be making a promise the code does
+       * not keep, which is worse than having no scopes at all: the user believes
+       * they granted less than they did.
+       *
+       * Checked HERE, in the one shared executor, so it covers tools/call and
+       * gateway__call_tool alike. It applies ONLY to OAuth callers: an API key
+       * and a dashboard session carry the user's whole role by construction and
+       * have no narrower grant to respect.
+       *
+       * This is a SECOND gate, not a replacement for the role policy below. A
+       * member with a write-scoped token is still refused by policy; the scope
+       * can only narrow what the role already allows, never widen it.
+       */
+      if (principal.authMethod === 'oauth') {
+        const needsWrite = isWriteTool(exposedName, entry.annotations as ToolHints | null);
+        if (needsWrite && !scopeSatisfies(principal.oauthScope ?? '', SCOPE_WRITE)) {
+          await finish('denied', {
+            serverId: entry.server_id,
+            slug: entry.slug,
+            tool: entry.original_name,
+            errorClass: 'INSUFFICIENT_SCOPE',
+          });
+          return {
+            content: [
+              {
+                type: 'text',
+                text:
+                  `Not permitted: "${exposedName}" changes data and this authorization only ` +
+                  `granted ${principal.oauthScope || 'no scopes'}. Re-authorize requesting ` +
+                  `${SCOPE_WRITE} to use it.`,
+              },
+            ],
+            isError: true,
+          };
+        }
       }
 
       const row = await db.findUpstream(entry.server_id);
@@ -377,7 +509,7 @@ export function createGatewayMcp(
       if (!principal) {
         return { content: [{ type: 'text', text: 'not authenticated' }], isError: true };
       }
-      const visible = await visibleTools(principal.role);
+      const visible = await visibleTools(principal);
 
       if (name === SEARCH_TOOLS) {
         const parsed = searchArgs.safeParse(rawArgs);

@@ -23,6 +23,7 @@ import { log, setLogLevel } from './log.js';
 import { encryptSecret } from './crypto/secretbox.js';
 import { Db } from './db/index.js';
 import { PolicyEngine, isWriteTool, isAlwaysDenied } from './auth/policy.js';
+import type { ToolHints } from './auth/policy.js';
 import { UpstreamManager } from './mcp/upstream.js';
 import { createGatewayMcp } from './mcp/server.js';
 import { createApiRouter } from './http/api.js';
@@ -208,11 +209,24 @@ async function seed(): Promise<void> {
  */
 async function seedMemberReadOnlyDefault(): Promise<void> {
   const catalog = await db.listCatalog();
-  const writeTools = [...new Set(catalog.map((c) => c.exposed_name).filter(isWriteTool))];
+  // Classified with each tool's own annotations, not by name alone, so a write
+  // tool on an upstream this code has never heard of is still denied to members
+  // by default. That was the gap: the classifier matched four WooCommerce names
+  // and every other upstream's writes fell through as read-only.
+  const writeTools = [
+    ...new Set(
+      catalog
+        .filter((c) => isWriteTool(c.exposed_name, c.annotations as ToolHints | null))
+        .map((c) => c.exposed_name),
+    ),
+  ];
   if (writeTools.length === 0) return;
 
   const existing = await db.listPolicies();
   const alreadyConfigured = existing.some(
+    // No annotations here, and none are needed: this only asks whether a rule
+    // ALREADY exists for something write-shaped, to decide if the default has
+    // been seeded before. The name alone is the right signal for that.
     (pol) => pol.role === 'member' && pol.effect === 'deny' && isWriteTool(pol.exposed_name ?? ''),
   );
   if (alreadyConfigured) return;
