@@ -63,6 +63,8 @@ spec:
         {{- include "platform.postgres.selectorLabels" . | nindent 8 }}
     spec:
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         runAsUser: 70
         runAsGroup: 70
         fsGroup: 70

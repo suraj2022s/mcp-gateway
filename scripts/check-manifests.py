@@ -64,6 +64,18 @@ RENDERS = [
 # declared non-root. An exception should cover exactly what it names.
 ROOT_ALLOWED = {'wordpress'}
 
+# Every container sets seccompProfile: RuntimeDefault, with no exceptions.
+#
+# PSA `restricted` requires it and the platform namespace enforces restricted.
+# WordPress is exempt from ROOT_ALLOWED because it must start as root to bind
+# port 80, but seccomp is an ORTHOGONAL control -- RuntimeDefault is the
+# runtime's ordinary profile and a root process runs under it perfectly well --
+# so there is no reason to waive it anywhere, and no exemption set to drift.
+#
+# Written as a check rather than left to the charts because the first version of
+# this assertion found a container nobody had thought about: the WordPress pod's
+# wait-for-db init container, which a pod-level setting now covers.
+
 # Workloads whose Service must never be publicly reachable. The brief requires it
 # of the MCP server specifically.
 INTERNAL_ONLY = {'woo-mcp'}
@@ -164,6 +176,15 @@ def check_render(chart, profile, docs, raw):
                     non_root is True,
                     '%s runs as non-root (add it to ROOT_ALLOWED only with a reason)' % label,
                 )
+
+            # ---- seccomp, which is what PSA restricted turns on ----------
+            seccomp = sc.get('seccompProfile') or pod_sc.get('seccompProfile') or {}
+            check(
+                where,
+                seccomp.get('type') == 'RuntimeDefault',
+                '%s sets seccompProfile RuntimeDefault, which PSA restricted requires'
+                % label,
+            )
 
             # ---- no plaintext secrets in env ------------------------------
             for env in c.get('env', []) or []:

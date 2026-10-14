@@ -64,6 +64,8 @@ spec:
     spec:
       terminationGracePeriodSeconds: {{ .Values.mcp.terminationGracePeriodSeconds }}
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000

@@ -13,6 +13,27 @@ APP_HOST       ?= app.localtest.me
 SECRETS        := deploy/values-secrets.yaml
 LOCAL_VALUES   := deploy/values-local.yaml
 
+# Pod Security Admission levels per namespace.
+#
+# The platform namespace enforces RESTRICTED. Everything in it -- the gateway,
+# Postgres, the dashboard, the reference upstreams -- already runs non-root with
+# a read-only root filesystem and all capabilities dropped, and the charts now
+# set seccompProfile, which was the only control still missing. It matters most
+# here because hosted MCP servers run user-supplied container images in this
+# same namespace, and restricted is what stops one of those asking for
+# privilege.
+#
+# Store namespaces enforce BASELINE, because WordPress starts as root: Apache
+# binds port 80 and the entrypoint chowns wp-content before dropping. Under
+# restricted the API server refuses the pod and the store never starts. Both
+# levels were established by asking the API server with a server-side dry-run
+# rather than by reading the policy and hoping.
+#
+# `warn` and `audit` are restricted in both cases, so the store's gap stays
+# visible instead of baseline reading as the ceiling.
+PSA_PLATFORM   := pod-security.kubernetes.io/enforce=restricted                   pod-security.kubernetes.io/warn=restricted                   pod-security.kubernetes.io/audit=restricted
+PSA_STORE      := pod-security.kubernetes.io/enforce=baseline                   pod-security.kubernetes.io/warn=restricted                   pod-security.kubernetes.io/audit=restricted
+
 .DEFAULT_GOAL := help
 
 .PHONY: help
@@ -116,6 +137,8 @@ lint: ## Lint and render both charts
 
 .PHONY: store-up
 store-up: ## Install or upgrade the store (WordPress + MariaDB + woo-mcp)
+	@kubectl create namespace $(STORE_NS) --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+	@kubectl label namespace $(STORE_NS) --overwrite $(PSA_STORE) >/dev/null
 	helm upgrade --install $(STORE_RELEASE) charts/store \
 	  -n $(STORE_NS) --create-namespace \
 	  -f $(LOCAL_VALUES) -f $(SECRETS) \
@@ -144,6 +167,8 @@ store-nuke: ## Delete the store namespace and all its data
 
 .PHONY: platform-up
 platform-up: ## Install or upgrade the gateway, Postgres, dashboard and extra upstreams
+	@kubectl create namespace $(GATEWAY_NS) --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+	@kubectl label namespace $(GATEWAY_NS) --overwrite $(PSA_PLATFORM) >/dev/null
 	helm upgrade --install urumi charts/platform -n $(GATEWAY_NS) --create-namespace -f deploy/values-platform-local.yaml -f $(SECRETS) --set host=$(APP_HOST) --timeout 10m
 	@echo
 	@echo "dashboard: http://$(APP_HOST):8080"

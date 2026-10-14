@@ -57,6 +57,19 @@ spec:
       # workloads. Without it the pod runs as the namespace default
       # ServiceAccount, which can do nothing to the cluster.
       serviceAccountName: {{ include "platform.fullname" . }}-provisioner
+{{- else }}
+      # Stated explicitly rather than left out, and that matters on an UPGRADE.
+      #
+      # serviceAccountName is a DEFAULTED field: the API server fills it in and
+      # keeps it. Omitting it from the new manifest therefore does not clear the
+      # value an earlier revision set, so turning stores.enabled from true back
+      # to false deleted the ServiceAccount through rbac.yaml's gate while this
+      # Deployment carried on requesting it. The result is a pod the ReplicaSet
+      # cannot create — "error looking up service account" — presenting as
+      # Available=True with ReplicaFailure=True and the previous pod still
+      # serving traffic, which is a confusing way to discover it. Writing the
+      # field in both branches means every upgrade sets it to something.
+      serviceAccountName: default
 {{- end }}
       # Delay SIGTERM until routing has caught up.
       #
@@ -73,6 +86,8 @@ spec:
       # preStop at all.
       terminationGracePeriodSeconds: {{ .Values.gateway.terminationGracePeriodSeconds }}
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000

@@ -426,6 +426,27 @@ export class StoreProvisioner {
         await this.kube.labelNamespace(store.namespace, {
           'app.kubernetes.io/part-of': 'urumi-store',
           'urumi.dev/store-slug': store.slug,
+
+          // Pod Security Admission.
+          //
+          // BASELINE, not restricted, and the reason is WordPress. The official
+          // image starts as root: Apache binds port 80 and the entrypoint
+          // chowns wp-content before dropping privileges. Under `restricted`
+          // the API server refuses the pod outright, so enforcing it here would
+          // mean the store never starts. The API server was asked rather than
+          // guessed -- a server-side dry-run of the restricted label reports
+          // WordPress violating allowPrivilegeEscalation, capabilities,
+          // runAsNonRoot and seccompProfile, while MariaDB and woo-mcp were
+          // short only seccompProfile, which the charts now set.
+          //
+          // `warn` and `audit` are set to restricted anyway. That keeps the gap
+          // VISIBLE -- an admin creating a store sees exactly which workload
+          // falls short -- instead of letting baseline read as though it were
+          // the ceiling. The platform namespace, which has no WordPress in it,
+          // does enforce restricted.
+          'pod-security.kubernetes.io/enforce': 'baseline',
+          'pod-security.kubernetes.io/warn': 'restricted',
+          'pod-security.kubernetes.io/audit': 'restricted',
         });
       } catch (err) {
         const reason =

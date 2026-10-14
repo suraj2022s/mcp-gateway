@@ -42,6 +42,8 @@ spec:
         {{- include "platform.fx.selectorLabels" . | nindent 8 }}
     spec:
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
@@ -157,6 +159,8 @@ spec:
         app.kubernetes.io/component: everything-{{ .name }}
     spec:
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000

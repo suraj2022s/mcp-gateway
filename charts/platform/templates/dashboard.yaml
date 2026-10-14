@@ -83,6 +83,8 @@ spec:
     spec:
       terminationGracePeriodSeconds: {{ .Values.dashboard.terminationGracePeriodSeconds }}
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         runAsNonRoot: true
         runAsUser: 101
         runAsGroup: 101

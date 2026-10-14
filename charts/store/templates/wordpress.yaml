@@ -106,6 +106,8 @@ spec:
         checksum/muplugin: {{ .Values.mcp.allowAppPasswordsOverHttp | toString | sha256sum | trunc 16 }}
     spec:
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         # www-data in the Debian-based Apache image. The CLI image uses 82, which
         # is why the bootstrap Job pins 33 explicitly — a mismatch fails every
         # write to this shared PVC.

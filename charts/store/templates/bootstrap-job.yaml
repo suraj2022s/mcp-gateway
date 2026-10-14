@@ -64,6 +64,8 @@ spec:
     spec:
       restartPolicy: Never
       securityContext:
+        seccompProfile:
+          type: RuntimeDefault
         # The CLI image is Alpine and runs as UID 82; the Apache image is Debian
         # and runs as UID 33. Writing to the shared wp-content PVC as 82 fails
         # on every file, so we pin 33 everywhere.
