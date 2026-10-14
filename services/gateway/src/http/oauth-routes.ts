@@ -43,9 +43,8 @@ import type { ClientMetadata } from '../auth/oauth.js';
 import {
   ACCESS_TTL_MS,
   CODE_TTL_MS,
-  REFRESH_TTL_MS,
+  refreshTokenExpired,
   SCOPE_READ,
-  SUPPORTED_SCOPES,
   authorizationServerMetadata,
   canonicalResource,
   fetchClientIdMetadata,
@@ -391,6 +390,11 @@ export function createOAuthRouter(deps: { cfg: Config; db: Db }): Router {
       if (!row) return oauthError(res, 400, 'invalid_grant', 'unknown or revoked refresh token');
       if (row.client_id !== body.data.client_id) {
         return oauthError(res, 400, 'invalid_grant', 'this refresh token was not issued to that client');
+      }
+      // One message for unknown, revoked and expired alike. Distinguishing them
+      // would turn this endpoint into an oracle for which tokens exist.
+      if (refreshTokenExpired(row.created_at)) {
+        return oauthError(res, 400, 'invalid_grant', 'unknown or revoked refresh token');
       }
 
       /*

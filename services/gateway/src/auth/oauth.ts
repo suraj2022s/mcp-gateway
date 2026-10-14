@@ -67,6 +67,32 @@ export const CODE_TTL_MS = 60_000;
 export const ACCESS_TTL_MS = 60 * 60 * 1000;
 export const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
+/**
+ * Has this refresh token outlived REFRESH_TTL_MS?
+ *
+ * WHY THIS IS A FUNCTION AND NOT A SQL PREDICATE
+ *
+ * Because REFRESH_TTL_MS was imported into the token endpoint and then never
+ * used, and nothing noticed. Access tokens are expiry-checked in SQL -- the
+ * lookup carries `AND t.expires_at > now()` -- while the refresh lookup filtered
+ * on `revoked_at IS NULL` alone, and `expires_at` on that row is the ACCESS
+ * token's expiry, not the refresh token's. So a refresh token was valid forever:
+ * present it, get a fresh access token and a fresh refresh token, repeat
+ * indefinitely without ever reauthorizing. A thirty-day limit was clearly
+ * intended, since the constant says so and is exported.
+ *
+ * As a function it is unit-testable at the boundary, which a predicate buried in
+ * a query string is not. An unused export is a warning; an untested one is not.
+ *
+ * The window is per TOKEN, not per authorization: rotation issues a new row with
+ * a new created_at, so a client refreshing inside thirty days keeps working and
+ * one that goes quiet for longer has to reauthorize. That is the ordinary
+ * reading of "refresh token TTL" and it is what the name describes.
+ */
+export function refreshTokenExpired(createdAt: Date, now: Date = new Date()): boolean {
+  return now.getTime() - createdAt.getTime() > REFRESH_TTL_MS;
+}
+
 export function sha256(value: string): string {
   return createHash('sha256').update(value).digest('hex');
 }
