@@ -39,6 +39,34 @@ kubectl -n urumi rollout status deploy/urumi-platform-gateway --timeout=240s 2>&
 # Through the ingress, because the issuer must match the host clients use.
 H="Host: app.localtest.me"
 B="http://127.0.0.1:8080"
+
+# WAIT FOR THE NEW CONFIG TO BE THE ONE ANSWERING.
+#
+# `helm --wait` and `rollout status` both report success as soon as the new pod
+# is Ready, and neither says anything about the OLD one. A terminating pod stays
+# in the Service's endpoints for the whole of its preStop drain -- which this
+# chart sets deliberately, to avoid dropping requests during a rolling update --
+# so for a few seconds after "successfully rolled out" the ingress will still
+# round-robin some requests to a pod running the PREVIOUS configuration.
+#
+# If that previous configuration had oauth off, every discovery assertion below
+# fails with a 404 that looks exactly like a missing route, and the failure count
+# varies between runs because it depends on which pod answered. That is how this
+# was found: a suite that had passed 28/28 reported 16 failures, then 17, with no
+# code change in between.
+#
+# So poll the endpoint through the ingress until it actually serves the new
+# config, rather than trusting the rollout to mean what it appears to mean.
+printf '    waiting for oauth discovery to answer through the ingress'
+for _ in $(seq 1 40); do
+  if [[ "$(curl -s -o /dev/null -w '%{http_code}' -m 5 -H "$H"             "$B/.well-known/oauth-authorization-server" 2>/dev/null)" == "200" ]]; then
+    printf ' ok
+'
+    break
+  fi
+  printf '.'
+  sleep 2
+done
 secret() { grep "$1" deploy/values-secrets.yaml | head -1 | cut -d'"' -f2; }
 
 echo
