@@ -30,8 +30,8 @@ kind: Service
 metadata:
   name: {{ include "platform.postgres.service" . }}
   labels:
-    {{- include "platform.labels" . | nindent 4 }}
     {{- include "platform.postgres.selectorLabels" . | nindent 4 }}
+    {{- include "platform.commonLabels" . | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
@@ -47,8 +47,8 @@ kind: Deployment
 metadata:
   name: {{ include "platform.fullname" . }}-postgres
   labels:
-    {{- include "platform.labels" . | nindent 4 }}
     {{- include "platform.postgres.selectorLabels" . | nindent 4 }}
+    {{- include "platform.commonLabels" . | nindent 4 }}
 spec:
   replicas: 1
   strategy:
@@ -59,8 +59,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "platform.labels" . | nindent 8 }}
         {{- include "platform.postgres.selectorLabels" . | nindent 8 }}
+        {{- include "platform.commonLabels" . | nindent 8 }}
     spec:
       securityContext:
         seccompProfile:

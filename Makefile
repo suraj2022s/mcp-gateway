@@ -102,8 +102,8 @@ bootstrap: ## Generate deploy/values-secrets.yaml (once; gitignored)
 	chmod 600 $(SECRETS); \
 	echo "wrote $(SECRETS)"; \
 	echo; \
-	echo "WordPress admin:  $(STORE_HOST):8080/wp-admin  admin / $$(grep wpAdminPassword $(SECRETS) | cut -d'\"' -f2)"; \
-	echo "Dashboard admin:  admin@urumi.local / $$(grep bootstrapAdminPassword $(SECRETS) | cut -d'\"' -f2)"; \
+	echo "WordPress admin:  $(STORE_HOST):8080/wp-admin  admin / $$(grep wpAdminPassword $(SECRETS) | cut -d'"' -f2)"; \
+	echo "Dashboard admin:  admin@urumi.local / $$(grep bootstrapAdminPassword $(SECRETS) | cut -d'"' -f2)"; \
 	echo; \
 	echo "Set secrets.llmApiKey in $(SECRETS) to enable the chat agent."
 

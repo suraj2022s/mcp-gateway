@@ -22,8 +22,8 @@ kind: Service
 metadata:
   name: {{ include "platform.gateway.service" . }}
   labels:
-    {{- include "platform.labels" . | nindent 4 }}
     {{- include "platform.gateway.selectorLabels" . | nindent 4 }}
+    {{- include "platform.commonLabels" . | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
@@ -39,8 +39,8 @@ kind: Deployment
 metadata:
   name: {{ include "platform.fullname" . }}-gateway
   labels:
-    {{- include "platform.labels" . | nindent 4 }}
     {{- include "platform.gateway.selectorLabels" . | nindent 4 }}
+    {{- include "platform.commonLabels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.gateway.replicas }}
   selector:
@@ -49,8 +49,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "platform.labels" . | nindent 8 }}
         {{- include "platform.gateway.selectorLabels" . | nindent 8 }}
+        {{- include "platform.commonLabels" . | nindent 8 }}
     spec:
 {{- if or .Values.stores.enabled .Values.hosted.enabled }}
       # Attached when EITHER feature is on, because both need to create

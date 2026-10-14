@@ -49,8 +49,8 @@ kind: Service
 metadata:
   name: {{ include "platform.dashboard.service" . }}
   labels:
-    {{- include "platform.labels" . | nindent 4 }}
     {{- include "platform.dashboard.selectorLabels" . | nindent 4 }}
+    {{- include "platform.commonLabels" . | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
@@ -66,8 +66,8 @@ kind: Deployment
 metadata:
   name: {{ include "platform.fullname" . }}-dashboard
   labels:
-    {{- include "platform.labels" . | nindent 4 }}
     {{- include "platform.dashboard.selectorLabels" . | nindent 4 }}
+    {{- include "platform.commonLabels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.dashboard.replicas }}
   selector:
@@ -76,8 +76,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "platform.labels" . | nindent 8 }}
         {{- include "platform.dashboard.selectorLabels" . | nindent 8 }}
+        {{- include "platform.commonLabels" . | nindent 8 }}
       annotations:
         checksum/nginx: {{ include "platform.dashboardChecksumInput" . | sha256sum | trunc 16 }}
     spec:

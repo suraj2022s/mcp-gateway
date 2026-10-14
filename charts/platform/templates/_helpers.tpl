@@ -6,12 +6,28 @@
 {{- printf "%s-%s" .Release.Name (include "platform.name" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "platform.labels" -}}
-app.kubernetes.io/name: {{ include "platform.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+{{/*
+The labels that do NOT identify a workload: provenance only.
+
+Split out for the same reason as the store chart's equivalent. A metadata block
+that already includes a component's selectorLabels gets name and instance from
+there, so including the full set alongside it emitted those two keys twice.
+Identical values, so nothing misbehaved and helm lint was content, but duplicate
+keys make the document invalid YAML and a strict parser rejects it.
+
+Use `platform.labels` where a resource has no component, and
+`platform.<component>.selectorLabels` plus this where it has one.
+*/}}
+{{- define "platform.commonLabels" -}}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: urumi-platform
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{- end -}}
+
+{{- define "platform.labels" -}}
+app.kubernetes.io/name: {{ include "platform.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{ include "platform.commonLabels" . }}
 {{- end -}}
 
 {{- define "platform.gateway.selectorLabels" -}}
