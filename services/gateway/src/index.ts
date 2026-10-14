@@ -416,14 +416,32 @@ app.post(
   },
 );
 
-// Anything other than POST on /mcp. Under the stateless posture the SDK answers
-// legacy GET and DELETE with 405 itself; this is for clients that try something
-// else entirely and deserve a clear message.
+/*
+ * Anything other than POST on /mcp.
+ *
+ * 405 with an Allow header is what the Streamable HTTP transport asks of a
+ * server that does not offer the OPTIONAL server-initiated GET stream. Under the
+ * stateless posture the SDK answers legacy GET and DELETE itself; this catches
+ * clients that try something else entirely.
+ *
+ * The `hint` is for a HUMAN. The commonest way to reach this line is someone
+ * pasting the MCP URL into a browser, which sends a GET, and a bare protocol
+ * error tells them nothing about what they have found or where to go instead.
+ * It costs one field and saves the question.
+ */
 app.all('/mcp', (req, res) => {
   res
     .status(405)
     .set('Allow', 'POST')
-    .json({ error: `the MCP endpoint accepts POST; got ${req.method}` });
+    .json({
+      error: `the MCP endpoint accepts POST; got ${req.method}`,
+      hint:
+        'This is an MCP endpoint, not a web page. It speaks JSON-RPC over HTTP POST, so a ' +
+        'browser cannot show anything useful here. Point an MCP client at this URL with your ' +
+        'API key, or open the dashboard at / to generate one.',
+      transport: 'streamable-http',
+      protocolVersions: ['2026-07-28', '2025-11-25'],
+    });
 });
 
 app.use(express.json({ limit: '1mb' }));
