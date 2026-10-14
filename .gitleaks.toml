@@ -1,0 +1,35 @@
+# gitleaks configuration.
+#
+# The default ruleset, plus one narrow allowlist.
+#
+# WHY SCANS RUN IN GIT MODE
+#
+# `gitleaks detect --no-git` walks the working tree and therefore reads
+# deploy/values-secrets.yaml, which legitimately holds every credential this
+# platform uses: both database passwords, the WordPress salts, the API-key
+# pepper, the credential encryption key and the LLM API key. That file is
+# gitignored and must never be committed. Git mode cannot see it, because git
+# mode only reads what is in the history -- which is exactly the property worth
+# gating on. If that file is ever committed, git mode WILL find it and fail, and
+# nothing here is allowlisted that would hide it.
+[extend]
+useDefault = true
+
+[allowlist]
+description = """
+scripts/verify-oauth.sh is excluded from the curl-auth-header rule's reach.
+
+The script drives the full OAuth flow with curl, so nearly every line is a
+request carrying headers and form bodies: `-H "$H"` for the Host header,
+`code_verifier=${VERIFIER}`, `client_id=${CLIENT}`. The rule matches the SHAPE
+of an authorization header and scores the surrounding entropy, and the
+URL-encoded form bodies score high enough to trip it. There is no literal
+credential in the file: every secret it uses is read at run time from the
+gitignored values file through its `secret()` helper, and the tokens it handles
+are minted during the run.
+
+This is a path exclusion, so it is a blind spot by construction: a hardcoded
+credential added to THIS file would not be caught. That is the cost of the
+exclusion and it is written down rather than discovered later.
+"""
+paths = ['''scripts/verify-oauth\.sh''']

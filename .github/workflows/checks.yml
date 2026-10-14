@@ -134,3 +134,72 @@ jobs:
       # machine, or a tool that only works because it is installed here.
       - name: fresh clone
         run: bash scripts/check-fresh-clone.sh
+
+  lint:
+    name: linters and secret scan
+    runs-on: ubuntu-24.04
+    steps:
+      # Full history: the secret scan reads commits, not the working tree.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.22.0
+
+      # Pinned versions, installed from each project's own release, rather than
+      # third-party marketplace actions: four fewer things with write access to
+      # a job that holds a checkout of this repository.
+      - name: install linters
+        env:
+          SHELLCHECK: '0.11.0'
+          ACTIONLINT: '1.7.12'
+          KUBECONFORM: '0.8.0'
+          GITLEAKS: '8.30.1'
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          cd "$(mktemp -d)"
+          curl -fsSL "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK}/shellcheck-v${SHELLCHECK}.linux.x86_64.tar.xz" | tar -xJ
+          install -m0755 "shellcheck-v${SHELLCHECK}/shellcheck" "$HOME/.local/bin/"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT}/actionlint_${ACTIONLINT}_linux_amd64.tar.gz" | tar -xz
+          install -m0755 actionlint "$HOME/.local/bin/"
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM}/kubeconform-linux-amd64.tar.gz" | tar -xz
+          install -m0755 kubeconform "$HOME/.local/bin/"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS}/gitleaks_${GITLEAKS}_linux_x64.tar.gz" | tar -xz
+          install -m0755 gitleaks "$HOME/.local/bin/"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # Warnings and errors fail; notes do not. The notes are mostly SC2086
+      # about word splitting in places where the splitting is intended, and a
+      # gate nobody can get to green is a gate nobody runs.
+      - name: shellcheck
+        run: |
+          mapfile -t FILES < <(git ls-files '*.sh')
+          echo "linting ${#FILES[@]} scripts"
+          shellcheck --severity=warning "${FILES[@]}"
+
+      - name: actionlint
+        run: actionlint
+
+      # Secret scan in GIT mode, so it reads the history rather than the working
+      # tree. The working tree in this job contains deploy/values-secrets.yaml,
+      # which `make bootstrap` writes and which legitimately holds credentials;
+      # git mode cannot see it because it was never committed, which is the
+      # property worth gating on.
+      - name: gitleaks
+        run: gitleaks detect --no-banner --redact --config .gitleaks.toml
+
+      # Schema-validate what Helm actually renders. This is the check that
+      # caught four store resources emitting duplicate label keys: valid to
+      # helm lint and to a permissive YAML parser, rejected by anything strict.
+      - name: kubeconform
+        run: |
+          set -euo pipefail
+          make bootstrap
+          render() { helm template r "charts/$1" "${@:2}"; }
+          K=1.32.0
+          render store -f deploy/values-local.yaml -f deploy/values-secrets.yaml             --set store.host=shop.example.com             | kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version "$K" -
+          render platform -f deploy/values-platform-local.yaml -f deploy/values-secrets.yaml             --set host=app.example.com --set stores.enabled=true --set hosted.enabled=true             --set oauth.enabled=true --set oauth.publicUrl=https://app.example.com             | kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version "$K" -
+          render hosted-mcp --set slug=demo --set image=nginx:1.27-alpine             | kubeconform -strict -summary -ignore-missing-schemas -kubernetes-version "$K" -
