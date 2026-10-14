@@ -1,4 +1,17 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2319
+#
+# Every assertion below is `<test-expression>; chk $?`. ShellCheck warns that a
+# `$?` following a condition may not be the status you meant, which is a fair
+# warning in general and not true here: the `$?` is read immediately, while
+# building chk's arguments, so it is the status of the test list that precedes
+# it. For an `a && b` list that is b's status when a succeeded and a's when it
+# did not, which is exactly "did both hold".
+#
+# Disabled for the file rather than per line because there are nine of them and
+# one explanation is easier to keep honest than nine directives. If this pattern
+# ever grows a command between the test and the chk, the warning becomes real --
+# so do not do that.
 #
 # Audit every deliverable the assignment brief names, against the repository and
 # the live cluster.

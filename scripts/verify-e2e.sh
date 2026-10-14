@@ -614,7 +614,7 @@ outcomes=sorted({x['outcome'] for x in b})
 tools=sorted({x['tool'] for x in b})
 print(len(e), len(b), ','.join(outcomes), '|', ','.join(tools[:6]))
 " <<<"$AUDIT")"
-read -r A_TOTAL A_USERB A_OUTCOMES _ A_TOOLS <<<"$AUDCHK"
+read -r A_TOTAL A_USERB A_OUTCOMES _ _ <<<"$AUDCHK"
 if [[ "${A_USERB:-0}" -ge 3 ]]; then
   ok "the audit log holds ${A_TOTAL} entries, ${A_USERB} attributed to user B (outcomes: ${A_OUTCOMES})"
 else

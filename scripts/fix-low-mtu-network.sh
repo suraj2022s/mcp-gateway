@@ -70,7 +70,7 @@ say "=== measuring the real path MTU to ${PROBE_TARGET}"
 PATH_MTU=0
 for total in 1500 1480 1450 1420 1400 1380 1350 1320 1300 1280 1250 1200; do
   payload=$((total - 28))
-  if ping -c 1 -W 3 -M do -s "$payload" "$PROBE_TARGET" >/dev/null 2>&1; then
+  if ping -c 1 -W 3 -M 'do' -s "$payload" "$PROBE_TARGET" >/dev/null 2>&1; then
     PATH_MTU=$total
     say "    ${total} bytes: OK"
     break

@@ -74,7 +74,7 @@ JAR=/tmp/rep2.txt; rm -f "$JAR"
 curl -s -c "$JAR" -X POST "${GW}/api/auth/login" -H 'content-type: application/json' \
   -d "{\"email\":\"admin@urumi.local\",\"password\":\"$(secret bootstrapAdminPassword)\"}" -o /dev/null
 MEOK=0
-for i in $(seq 1 12); do
+for _ in $(seq 1 12); do
   [ "$(curl -s -o /dev/null -m 10 -w '%{http_code}' -b "$JAR" "${GW}/api/auth/me")" = "200" ] && MEOK=$((MEOK+1))
 done
 [ "$MEOK" = "12" ] && ok "the session worked on all 12 requests, so sessions are not in process memory" \
@@ -87,7 +87,7 @@ if [ -z "$KEY" ]; then
   no "could not mint an API key"
 else
   LOK=0
-  for i in $(seq 1 12); do
+  for _ in $(seq 1 12); do
     # '"x":0' rather than '"cursor":null': the spec types cursor as an optional
     # STRING, so an explicit null fails SDK validation. The SDK is right to
     # reject it; this script was wrong to send it.
@@ -120,7 +120,7 @@ SRV=$(kubectl -n urumi exec "$PG" -- psql -U urumi -d urumi -A -t -c \
 echo "=== 5. a tool CALL succeeds whichever replica receives it"
 if [ -n "$KEY" ]; then
   COK=0
-  for i in $(seq 1 6); do
+  for _ in $(seq 1 6); do
     r=$(mcp "tools/call" '"name":"woo__list_products","arguments":{"perPage":1}' "woo__list_products" "$KEY" | python3 -c "
 import json,sys
 try:
