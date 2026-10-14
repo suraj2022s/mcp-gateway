@@ -49,8 +49,8 @@ kind: Deployment
 metadata:
   name: {{ include "store.fullname" . }}-mariadb
   labels:
-    {{- include "store.labels" . | nindent 4 }}
     {{- include "store.mariadb.selectorLabels" . | nindent 4 }}
+    {{- include "store.commonLabels" . | nindent 4 }}
 spec:
   replicas: 1
   strategy:
@@ -61,8 +61,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "store.labels" . | nindent 8 }}
         {{- include "store.mariadb.selectorLabels" . | nindent 8 }}
+        {{- include "store.commonLabels" . | nindent 8 }}
     spec:
       securityContext:
         seccompProfile:

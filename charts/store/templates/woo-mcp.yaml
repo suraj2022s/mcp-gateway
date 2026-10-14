@@ -32,8 +32,8 @@ kind: Service
 metadata:
   name: {{ include "store.mcp.service" . }}
   labels:
-    {{- include "store.labels" . | nindent 4 }}
     {{- include "store.mcp.selectorLabels" . | nindent 4 }}
+    {{- include "store.commonLabels" . | nindent 4 }}
 spec:
   type: ClusterIP
   ports:
@@ -49,8 +49,8 @@ kind: Deployment
 metadata:
   name: {{ include "store.fullname" . }}-woo-mcp
   labels:
-    {{- include "store.labels" . | nindent 4 }}
     {{- include "store.mcp.selectorLabels" . | nindent 4 }}
+    {{- include "store.commonLabels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.mcp.replicas }}
   selector:
@@ -59,8 +59,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "store.labels" . | nindent 8 }}
         {{- include "store.mcp.selectorLabels" . | nindent 8 }}
+        {{- include "store.commonLabels" . | nindent 8 }}
     spec:
       terminationGracePeriodSeconds: {{ .Values.mcp.terminationGracePeriodSeconds }}
       securityContext:

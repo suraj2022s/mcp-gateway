@@ -11,12 +11,29 @@ coexist, even though in practice each store gets its own namespace.
 {{- printf "%s-%s" .Release.Name (include "store.name" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{- define "store.labels" -}}
-app.kubernetes.io/name: {{ include "store.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+{{/*
+The labels that do NOT identify a workload: provenance only.
+
+Split out because a metadata block that already includes a component's
+selectorLabels gets name and instance from there, and including the full label
+set alongside it emitted those two keys TWICE. Identical values, so nothing
+misbehaved and `helm lint` was happy, but duplicate keys make the document
+invalid YAML: kubeconform rejects all four affected resources, and so would
+`kubectl apply --validate=strict` or anything else with a strict parser.
+
+Use `store.labels` where a resource has no component, and
+`store.<component>.selectorLabels` plus this where it has one.
+*/}}
+{{- define "store.commonLabels" -}}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/part-of: urumi-platform
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+{{- end -}}
+
+{{- define "store.labels" -}}
+app.kubernetes.io/name: {{ include "store.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{ include "store.commonLabels" . }}
 {{- end -}}
 
 {{- define "store.wordpress.selectorLabels" -}}

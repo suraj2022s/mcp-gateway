@@ -82,8 +82,8 @@ kind: Deployment
 metadata:
   name: {{ include "store.fullname" . }}-wordpress
   labels:
-    {{- include "store.labels" . | nindent 4 }}
     {{- include "store.wordpress.selectorLabels" . | nindent 4 }}
+    {{- include "store.commonLabels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.wordpress.replicas }}
   strategy:
@@ -96,8 +96,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "store.labels" . | nindent 8 }}
         {{- include "store.wordpress.selectorLabels" . | nindent 8 }}
+        {{- include "store.commonLabels" . | nindent 8 }}
       annotations:
         # Roll the pod when PHP settings or the mu-plugin toggle change.
         # We hash the VALUES, not the rendered template: a template that hashes
