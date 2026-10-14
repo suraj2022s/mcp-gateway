@@ -151,6 +151,34 @@ PY
 )"
   [[ -z "$LEFT" ]] && ok "every secret generated; only llmApiKey is left for the user" \
                    || no "not generated: $LEFT"
+
+  # Running it a SECOND time must change nothing.
+  #
+  # This is a regression test for a real bug. The guard printed "already exists
+  # - not overwriting" and called `exit 0`; Make runs each recipe line in its
+  # OWN shell, so that exit ended only the guard, and Make carried on to the
+  # next line and truncated the file anyway - signing off with "wrote
+  # deploy/values-secrets.yaml". It announced the refusal and then did the very
+  # thing it had refused.
+  #
+  # The file holds both database passwords, the WordPress salts, the API-key
+  # pepper and the credential encryption key, so overwriting it orphans the
+  # databases, locks you out of wp-admin and invalidates every issued gateway
+  # API key. It is gitignored, so git cannot bring it back; the only other copy
+  # is the live cluster's Secrets, and only while that cluster still exists.
+  BEFORE="$(sha256sum deploy/values-secrets.yaml | cut -d' ' -f1)"
+  AGAIN="$(make bootstrap 2>&1)"
+  AFTER="$(sha256sum deploy/values-secrets.yaml | cut -d' ' -f1)"
+  if [[ "$BEFORE" == "$AFTER" ]]; then
+    ok "a second bootstrap leaves the file byte-identical"
+  else
+    no "A SECOND BOOTSTRAP OVERWROTE THE SECRETS FILE"
+  fi
+  if grep -q 'wrote ' <<<"$AGAIN"; then
+    no "a refused bootstrap still claims it wrote the file"
+  else
+    ok "a refused bootstrap makes no false 'wrote' claim"
+  fi
 else
   no "make bootstrap failed"; tail -5 "$WORK/bootstrap.log" | sed 's/^/          /'
 fi
