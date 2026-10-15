@@ -1,0 +1,24 @@
+# Link checking for the documentation.
+#
+# A reviewer clicks links, and a 404 in a README is a bad first impression that
+# costs nothing to prevent. 75 of 77 were already good; the exclusions below are
+# the ones that cannot be checked rather than the ones that are broken.
+max_concurrency = 4
+timeout = 20
+# 429 is a rate limit from the far end, not a broken link.
+accept = [200, 206, 429]
+
+exclude = [
+  # The CI badge and its workflow page. These 404 for an UNAUTHENTICATED client
+  # because this repository is private; they render correctly for anyone who can
+  # see the repo. Nothing to fix, and nothing a link checker can verify.
+  '^https://github\.com/suraj2022s/urumi-mcp-gateway/actions',
+  # Hostnames that only resolve on a developer's machine or inside the cluster.
+  'localtest\.me',
+  'localhost',
+  '127\.0\.0\.1',
+  # Placeholder hosts used in examples.
+  'example\.(com|org)',
+  '^https://as\.example',
+  'shop-b',
+]

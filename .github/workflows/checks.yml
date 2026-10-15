@@ -169,6 +169,7 @@ jobs:
           HADOLINT: '2.15.1'
           RUFF: '0.16.0'
           OSV: '2.7.0'
+          LYCHEE: '0.24.2'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
@@ -187,6 +188,8 @@ jobs:
           chmod +x "$HOME/.local/bin/osv-scanner"
           curl -fsSL "https://github.com/astral-sh/ruff/releases/download/${RUFF}/ruff-x86_64-unknown-linux-gnu.tar.gz" | tar -xz
           install -m0755 "$(find . -type f -name ruff | head -1)" "$HOME/.local/bin/"
+          curl -fsSL "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE}/lychee-x86_64-unknown-linux-gnu.tar.gz" | tar -xz
+          install -m0755 "$(find . -type f -name lychee | head -1)" "$HOME/.local/bin/"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # Warnings and errors fail; notes do not. The notes are mostly SC2086
@@ -221,6 +224,13 @@ jobs:
       # agrees, but OSV draws on a wider advisory set.
       - name: osv-scanner
         run: osv-scanner scan source --recursive .
+
+      # Links in the documentation. A 404 in a README is a bad first impression
+      # that costs nothing to prevent. lychee.toml records which URLs cannot be
+      # checked -- the CI badge 404s for an unauthenticated client because this
+      # repository is private -- rather than which ones are broken.
+      - name: lychee
+        run: lychee --no-progress README.md PLAN.md STATUS.md docs/*.md
 
       # Secret scan in GIT mode, so it reads the history rather than the working
       # tree. The working tree in this job contains deploy/values-secrets.yaml,
