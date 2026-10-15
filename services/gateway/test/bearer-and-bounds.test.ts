@@ -50,7 +50,7 @@ test('anything that is not a bearer header is refused', () => {
     'xBearer tok',     // not at the start
     'Token tok',
   ]) {
-    assert.equal(bearerFromHeader(h as string | undefined), undefined, JSON.stringify(h));
+    assert.equal(bearerFromHeader(h), undefined, JSON.stringify(h));
   }
 });
 
