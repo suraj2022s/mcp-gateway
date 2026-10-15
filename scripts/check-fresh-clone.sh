@@ -41,6 +41,18 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# TMPDIR is honoured, and on a Windows+WSL machine it has to be set.
+#
+# WSL here has no Node, so the clone's `npm ci` and `npm test` run the WINDOWS
+# npm through /mnt/c. That spawns cmd.exe, which cannot address a \wsl.localhost
+# UNC path, so it silently falls back to the Windows directory and tsc then
+# reports "the specified path does not exist: tsconfig.eslint.json" -- a message
+# that looks like a missing file in the committed tree and is nothing of the
+# kind. On Linux, including CI, none of this arises.
+#
+#   TMPDIR=/mnt/c/Users/<you>/AppData/Local/Temp bash scripts/check-fresh-clone.sh
+#
+# puts the clone somewhere both sides can see, and the check passes.
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/freshclone-XXXXXX")"
 CLONE="$WORK/repo"
 FAKE_HOME="$WORK/home"
