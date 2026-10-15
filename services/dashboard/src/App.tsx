@@ -85,7 +85,6 @@ export function App() {
       // A 401 here is the normal "not logged in" case, not an error worth
       // showing. Anything else is surfaced by the view that hits it next.
       if (!(e instanceof ApiError) || e.status !== 401) {
-        // eslint-disable-next-line no-console
         console.warn('session check failed', e);
       }
       setMe(undefined);

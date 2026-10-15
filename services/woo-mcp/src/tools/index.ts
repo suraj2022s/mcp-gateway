@@ -31,7 +31,6 @@ import {
   toWooDateParam,
   parseUserDate,
   toLocalDisplay,
-  type Period,
 } from '../woo/time.js';
 
 /** Order statuses we consider "real" orders. */
@@ -352,7 +351,7 @@ export function registerTools(server: McpServer, woo: WooClient, cfg: Config): v
             : new Date(Date.now() + 60_000);
           description = `${args.date_from} to ${args.date_to ?? 'now'} (${tz})`;
         } else {
-          const w = resolvePeriod((args.period ?? 'today') as Period, tz);
+          const w = resolvePeriod((args.period ?? 'today'), tz);
           fromUtc = w.startUtc;
           toUtc = w.endUtc;
           description = w.description;

@@ -233,8 +233,10 @@ export function Stores({ me }: { me: Principal }) {
                       {s.status !== 'deleting' && (
                         <ConfirmButton
                           confirmLabel="Delete everything?"
-                          onConfirm={() =>
-                            api
+                          // void: the chain below catches, and onConfirm is
+                          // typed to return void. See the note in ui.tsx.
+                          onConfirm={() => {
+                            void api
                               .deleteStore(s.id)
                               .then(() => {
                                 setNotice(
@@ -245,8 +247,8 @@ export function Stores({ me }: { me: Principal }) {
                               })
                               .catch((err) =>
                                 setError(err instanceof Error ? err.message : String(err)),
-                              )
-                          }
+                              );
+                          }}
                         >
                           Delete
                         </ConfirmButton>

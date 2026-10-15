@@ -1,0 +1,12 @@
+{
+  "//": [
+    "A project file for the LINTER only, never for the build.",
+    "Emits nothing; widens rootDir so files outside src/ can be parsed."
+  ],
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true
+  },
+  "include": ["src"]
+}

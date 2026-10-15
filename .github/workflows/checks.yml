@@ -82,9 +82,50 @@ jobs:
         working-directory: services/woo-mcp
         run: npx tsc -p tsconfig.json --noEmit
 
+      - name: woo-mcp — lint
+        working-directory: services/woo-mcp
+        run: npm run lint
+
       - name: woo-mcp — test
         working-directory: services/woo-mcp
         run: npm test
+
+      # fx-mcp and the dashboard had NO ci coverage at all until now: neither
+      # was built, typechecked or linted, so a broken dashboard build would
+      # have reached a reviewer before it reached anyone here.
+      - name: fx-mcp — install
+        working-directory: services/fx-mcp
+        run: npm ci
+
+      - name: fx-mcp — typecheck
+        working-directory: services/fx-mcp
+        run: npx tsc -p tsconfig.json --noEmit
+
+      - name: fx-mcp — lint
+        working-directory: services/fx-mcp
+        run: npm run lint
+
+      - name: dashboard — install
+        working-directory: services/dashboard
+        run: npm ci
+
+      - name: dashboard — typecheck
+        working-directory: services/dashboard
+        run: npx tsc -p tsconfig.json --noEmit
+
+      # The dashboard's lint carries React's two bug-finding hook rules:
+      # rules-of-hooks, which catches a hook called conditionally and corrupts
+      # React's hook ordering, and exhaustive-deps, which catches the stale
+      # closure where a handler acts on a value from several renders ago.
+      - name: dashboard — lint
+        working-directory: services/dashboard
+        run: npm run lint
+
+      # The build is the check that matters most for a UI: a type error tsc
+      # tolerates can still break the bundle.
+      - name: dashboard — build
+        working-directory: services/dashboard
+        run: npm run build
 
   manifests:
     name: rendered manifests and traceability

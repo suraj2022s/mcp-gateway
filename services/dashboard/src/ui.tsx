@@ -79,13 +79,24 @@ export function CopyButton({ value, label = 'Copy' }: { value: string; label?: s
   return (
     <button
       type="button"
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(value);
-          setState('done');
-        } catch {
-          setState('failed');
-        }
+      // `void` rather than an async handler, deliberately.
+      //
+      // onClick is typed to return void, and an async arrow returns a promise,
+      // so React discards it. Here that is harmless -- the try/catch below
+      // handles both outcomes and the function cannot reject -- but the two
+      // read identically to the one case that is NOT harmless, where a
+      // rejection vanishes and the user sees nothing happen. `void` says the
+      // promise is dropped on purpose, and keeps no-misused-promises able to
+      // flag the next handler that drops one by accident.
+      onClick={() => {
+        void (async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            setState('done');
+          } catch {
+            setState('failed');
+          }
+        })();
       }}
     >
       {state === 'done' ? 'Copied' : state === 'failed' ? 'Select and copy manually' : label}

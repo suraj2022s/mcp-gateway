@@ -1,0 +1,14 @@
+{
+  "//": [
+    "A project file for the LINTER only, never for the build.",
+    "tsconfig.json covers src/ so the build does not emit tests; the linter",
+    "wants the wider view. Emits nothing."
+  ],
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "allowImportingTsExtensions": true
+  },
+  "include": ["src/**/*.ts", "test/**/*.ts"]
+}
