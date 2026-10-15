@@ -3,6 +3,10 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <!-- An explicit icon, so /favicon.ico does not fall through to the SPA
+         rewrite and come back as index.html with content-type text/html. The
+         browser asks for it on every page load either way; this answers. -->
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Urumi MCP Gateway</title>
   </head>
   <body>

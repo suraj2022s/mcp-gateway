@@ -17,6 +17,14 @@ RUN npm ci
 
 COPY tsconfig.json vite.config.ts index.html ./
 COPY src ./src
+# public/ holds files Vite copies to the root of dist verbatim -- currently the
+# favicon. It is listed explicitly because this stage copies named paths rather
+# than the whole context, which keeps the build cache tight and means a new
+# top-level directory is invisible until someone adds it here. The favicon was:
+# it built locally, the image did not contain it, and nginx answered
+# /favicon.svg with index.html through the SPA rewrite -- a 200 that looks like
+# success and serves the wrong content type.
+COPY public ./public
 # tsc first, so a type error fails the image build rather than shipping.
 RUN npx tsc --noEmit && npx vite build
 

@@ -63,8 +63,10 @@ const page = await browser.newPage();
 page.on('console', (m) => {
   const t = m.text();
   if (m.type() !== 'error' && m.type() !== 'warning') return;
-  // COOP is ignored by browsers over plain http, which is what a local run is.
-  // That is the browser declining a header, not the page misbehaving.
+  // Kept as a guard rather than a live filter: the chart now sends COOP only
+  // when TLS is on, precisely because a browser ignores it over plain http and
+  // logs a red error saying so. This still catches a deployment configured for
+  // TLS but reached over http, where the header would be sent and declined.
   if (/cross-origin-opener-policy header has been ignored/i.test(t)) return;
   // The pre-login probe. 401 is the correct answer to it.
   if (/401/.test(t)) return;

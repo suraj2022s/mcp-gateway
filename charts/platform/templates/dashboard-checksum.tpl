@@ -59,7 +59,17 @@ server {
   add_header X-Content-Type-Options "nosniff" always;
   add_header Referrer-Policy "no-referrer" always;
   add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+{{- if .Values.ingress.tls.enabled }}
+  # Gated on TLS for the same reason as HSTS below, and for one extra one.
+  #
+  # A browser only honours COOP on a "potentially trustworthy" origin, which
+  # means HTTPS or literally localhost. Over plain http it is not merely
+  # inert -- Chrome logs a red console error saying it ignored the header. On a
+  # local deployment that is a permanent error in the console of a page that is
+  # working perfectly, which is noise in a demo and a thing to explain away
+  # rather than a thing that protects anyone. Sent where it has effect.
   add_header Cross-Origin-Opener-Policy "same-origin" always;
+{{- end }}
   # frame-ancestors above is the modern control; this is for browsers that
   # still only understand the old header.
   add_header X-Frame-Options "DENY" always;
@@ -99,7 +109,17 @@ server {
   add_header X-Content-Type-Options "nosniff" always;
   add_header Referrer-Policy "no-referrer" always;
   add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+{{- if .Values.ingress.tls.enabled }}
+  # Gated on TLS for the same reason as HSTS below, and for one extra one.
+  #
+  # A browser only honours COOP on a "potentially trustworthy" origin, which
+  # means HTTPS or literally localhost. Over plain http it is not merely
+  # inert -- Chrome logs a red console error saying it ignored the header. On a
+  # local deployment that is a permanent error in the console of a page that is
+  # working perfectly, which is noise in a demo and a thing to explain away
+  # rather than a thing that protects anyone. Sent where it has effect.
   add_header Cross-Origin-Opener-Policy "same-origin" always;
+{{- end }}
   # frame-ancestors above is the modern control; this is for browsers that
   # still only understand the old header.
   add_header X-Frame-Options "DENY" always;
@@ -134,7 +154,17 @@ server {
   add_header X-Content-Type-Options "nosniff" always;
   add_header Referrer-Policy "no-referrer" always;
   add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+{{- if .Values.ingress.tls.enabled }}
+  # Gated on TLS for the same reason as HSTS below, and for one extra one.
+  #
+  # A browser only honours COOP on a "potentially trustworthy" origin, which
+  # means HTTPS or literally localhost. Over plain http it is not merely
+  # inert -- Chrome logs a red console error saying it ignored the header. On a
+  # local deployment that is a permanent error in the console of a page that is
+  # working perfectly, which is noise in a demo and a thing to explain away
+  # rather than a thing that protects anyone. Sent where it has effect.
   add_header Cross-Origin-Opener-Policy "same-origin" always;
+{{- end }}
   # frame-ancestors above is the modern control; this is for browsers that
   # still only understand the old header.
   add_header X-Frame-Options "DENY" always;
