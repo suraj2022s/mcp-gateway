@@ -46,6 +46,32 @@ const DROP = new Set([
   'else',
 ]);
 
+/**
+ * Keys that must never be ASSIGNED, whatever a schema chooses to call them.
+ *
+ * An upstream's inputSchema is untrusted JSON, and JSON.parse makes `__proto__`
+ * an OWN property, so Object.entries below hands it over like any other key.
+ * Assigning it -- `out[key] = value` -- does not create a property: it reaches
+ * the accessor on Object.prototype and REPLACES the prototype of `out`.
+ *
+ * Object.prototype itself is never touched, so this is not the global form of
+ * prototype pollution, and the serialised output is unaffected because
+ * JSON.stringify ignores inherited properties. Verified both ways before
+ * writing this.
+ *
+ * The damage is narrower and real. The last lines of this function infer a
+ * missing `type` by testing `out.type === undefined`, and that read traverses
+ * the replaced prototype. So an upstream that ships
+ * `{"__proto__": {"type": "number"}}` makes the test see a type that is not an
+ * own property, the inference is skipped, stringify omits it, and the model
+ * receives a schema with no type at all -- which, as the comment down there
+ * says, some providers reject. One hostile tool definition, and the chat agent
+ * stops working for that tool.
+ *
+ * None of these three is a JSON Schema keyword, so skipping them loses nothing.
+ */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** Depth cap, so a pathological or self-referential-looking schema terminates. */
 const MAX_DEPTH = 8;
 
@@ -60,7 +86,7 @@ export function sanitiseSchemaForLlm(schema: unknown, depth = 0): Record<string,
   const out: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(src)) {
-    if (DROP.has(key)) continue;
+    if (DROP.has(key) || UNSAFE_KEYS.has(key)) continue;
 
     if (key === 'anyOf' && Array.isArray(value)) {
       // Collapse to the first object-ish branch. anyOf usually exists only to
@@ -74,6 +100,9 @@ export function sanitiseSchemaForLlm(schema: unknown, depth = 0): Record<string,
     if (key === 'properties' && value && typeof value === 'object') {
       const props: Record<string, unknown> = {};
       for (const [name, sub] of Object.entries(value as Record<string, unknown>)) {
+        // A PROPERTY NAME is attacker-chosen too, and props is assigned into
+        // exactly like out is.
+        if (UNSAFE_KEYS.has(name)) continue;
         props[name] = sanitiseSchemaForLlm(sub, depth + 1);
       }
       out.properties = props;

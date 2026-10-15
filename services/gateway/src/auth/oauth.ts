@@ -56,6 +56,7 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import type { Config } from '../config.js';
+import { stripTrailingSlashes } from '../strings.js';
 
 /** The scopes this resource understands. Deliberately two. */
 export const SCOPE_READ = 'mcp:read';
@@ -126,11 +127,11 @@ export function randomToken(): string {
  * same host.
  */
 export function canonicalResource(cfg: Config): string {
-  return `${cfg.oauth.publicUrl.replace(/\/+$/, '')}/mcp`;
+  return `${stripTrailingSlashes(cfg.oauth.publicUrl)}/mcp`;
 }
 
 export function issuer(cfg: Config): string {
-  return cfg.oauth.publicUrl.replace(/\/+$/, '');
+  return stripTrailingSlashes(cfg.oauth.publicUrl);
 }
 
 /**
@@ -146,7 +147,7 @@ export function resourceMatches(cfg: Config, presented: string): boolean {
     try {
       const p = new URL(u);
       if (p.hash) return null; // a fragment makes it invalid, per the spec
-      const path = p.pathname.replace(/\/+$/, '') || '';
+      const path = stripTrailingSlashes(p.pathname);
       return `${p.protocol.toLowerCase()}//${p.host.toLowerCase()}${path}`;
     } catch {
       return null;

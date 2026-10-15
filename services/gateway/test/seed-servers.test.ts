@@ -24,7 +24,10 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseSeedServers } from '../src/config.ts';
+// From dist/, not src/: config.ts now imports a sibling with a compiled `.js`
+// specifier, which --experimental-strip-types cannot resolve against the
+// TypeScript. See the note in refresh-ttl.test.ts.
+import { parseSeedServers } from '../dist/config.js';
 
 /** Run `fn` with SEED_SERVERS set, then restore it. */
 function withEnv<T>(value: string | undefined, fn: () => T): T {

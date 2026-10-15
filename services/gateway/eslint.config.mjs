@@ -30,6 +30,7 @@
 
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
+import redos from 'eslint-plugin-redos-detector';
 
 export default tseslint.config(
   { ignores: ['dist/**', 'node_modules/**', 'coverage/**'] },
@@ -52,7 +53,19 @@ export default tseslint.config(
         tsconfigRootDir: import.meta.dirname,
       },
     },
+    plugins: { 'redos-detector': redos },
     rules: {
+      /*
+       * ReDoS, on regexes that run over text an UPSTREAM chose.
+       *
+       * sanitiseUpstreamText strips escapes from tool descriptions, the write
+       * classifier splits tool names, and slug validation runs on admin input.
+       * A pattern with catastrophic backtracking there is a denial of service
+       * that a hostile upstream triggers simply by naming a tool carefully --
+       * and the threat model already assumes an upstream may be hostile.
+       */
+      'redos-detector/no-unsafe-regex': 'error',
+
       // ---- the reason this file exists -------------------------------------
       // A promise whose result and rejection are both discarded.
       '@typescript-eslint/no-floating-promises': [

@@ -86,6 +86,18 @@ export function hashesEqual(a: string, b: string): boolean {
  */
 export function bearerFromHeader(header: string | undefined): string | undefined {
   if (!header) return undefined;
-  const m = /^Bearer\s+(.+)$/i.exec(header.trim());
-  return m ? m[1].trim() : undefined;
+  // No regex, deliberately. This runs on an attacker-supplied header on the
+  // authentication path, and a prefix check plus a slice is linear by
+  // construction rather than by argument about backtracking. The old
+  // /^Bearer\s+(.+)$/i was in fact fine -- anchored, and Node caps headers at
+  // 16 KB -- but "fine because of two separate facts" is weaker than "fine
+  // because there is nothing to backtrack".
+  const t = header.trim();
+  if (t.length < 7) return undefined;
+  if (t.slice(0, 6).toLowerCase() !== 'bearer') return undefined;
+  const sep = t.charCodeAt(6);
+  // One whitespace character must separate the scheme from the token.
+  if (sep !== 32 && sep !== 9) return undefined;
+  const token = t.slice(7).trim();
+  return token.length > 0 ? token : undefined;
 }

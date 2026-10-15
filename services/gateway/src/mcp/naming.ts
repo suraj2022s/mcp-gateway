@@ -179,13 +179,45 @@ function sortKeys(value: unknown): unknown {
  */
 export function sanitiseUpstreamText(text: string | undefined, maxLength = 2000): string | undefined {
   if (text === undefined) return undefined;
-  const stripped = text
+
+  /*
+   * BOUND THE INPUT BEFORE STRIPPING IT, not after.
+   *
+   * This capped its OUTPUT at maxLength while running both regexes over the
+   * whole of an upstream's text, and nothing caps how much text an upstream
+   * sends: a tool description arrives in a tools/list response with no size
+   * limit of its own. So a hostile upstream could hand over megabytes and have
+   * every byte scanned twice before the first 2000 characters were kept.
+   *
+   * A ReDoS linter is what drew attention here, and the backtracking profile
+   * turned out to be the less interesting half. The two classes in the escape
+   * pattern are disjoint, so there is no exponential blow-up -- but a global
+   * regex over an unbounded string is a stall whatever its complexity class,
+   * and `[` followed by a long run of digits with no terminator makes
+   * the work super-linear per start position.
+   *
+   * The headroom is deliberate. Stripping only ever shortens, so 8x the output
+   * budget leaves room for text that is mostly escape sequences to still yield
+   * a full 2000 characters of readable result. Beyond that the input was not a
+   * tool description.
+   */
+  const work = maxLength * 8;
+  const bounded = text.length > work ? text.slice(0, work) : text;
+
+  const stripped = bounded
     // ANSI/CSI escape sequences
     // The control characters in this pattern are the POINT of the function, not an accident:
     // it strips terminal escapes and C0 controls out of text an UPSTREAM chose, before
     // that text reaches an agent's context or a terminal. no-control-regex exists to
     // catch a control character typed by mistake, so it is exactly inverted here.
-    // eslint-disable-next-line no-control-regex
+      // A ReDoS linter flags this pattern, and it stays, because the exposure is
+      // gone rather than argued away: the input is capped above before either
+      // regex runs. The two quantified classes are disjoint as well -- [0-9;?]
+      // against [ -/], which is 0x30-0x3F against 0x20-0x2F -- so there is no
+      // exponential blow-up to begin with, only per-position work that the cap
+      // bounds. Hand-parsing ANSI escapes would be more code and more ways to be
+      // wrong than the regex it replaced.
+      // eslint-disable-next-line no-control-regex, redos-detector/no-unsafe-regex
     .replace(/\u001B\[[0-9;?]*[ -/]*[@-~]/g, '')
     // other C0 controls except tab and newline
     // The control characters in this pattern are the POINT of the function, not an accident:

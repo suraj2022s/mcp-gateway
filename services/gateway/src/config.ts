@@ -8,6 +8,8 @@
  * boot is far better than failing open under load.
  */
 
+import { stripTrailingSlashes } from './strings.js';
+
 export type Role = 'admin' | 'member';
 
 function required(name: string, opts: { minLength?: number } = {}): string {
@@ -376,7 +378,7 @@ export function loadConfig(): Config {
 
     oauth: {
       enabled: process.env.OAUTH_ENABLED === 'true',
-      publicUrl: (process.env.OAUTH_PUBLIC_URL ?? '').replace(/\/+$/, ''),
+      publicUrl: stripTrailingSlashes(process.env.OAUTH_PUBLIC_URL ?? ''),
     },
 
     shutdownDrainMs: optionalInt('SHUTDOWN_DRAIN_MS', 5000),

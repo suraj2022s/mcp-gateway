@@ -25,7 +25,16 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { REFRESH_TTL_MS, refreshTokenExpired } from '../src/auth/oauth.ts';
+// From dist/, not src/.
+//
+// This module now imports a sibling with a compiled `.js` specifier, which
+// --experimental-strip-types cannot resolve against the TypeScript source. That
+// is a structural constraint of the repo's test strategy rather than a choice:
+// a test may import src/ only while the module under test has no runtime
+// sibling imports, and gains one the moment a shared helper is extracted. The
+// other tests that reach into such modules do the same, and `npm test` runs tsc
+// before node so dist is always current.
+import { REFRESH_TTL_MS, refreshTokenExpired } from '../dist/auth/oauth.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const now = new Date('2026-06-15T12:00:00.000Z');

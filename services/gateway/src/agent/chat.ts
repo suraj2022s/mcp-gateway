@@ -38,6 +38,7 @@
 import type Anthropic from '@anthropic-ai/sdk';
 import type { Config } from '../config.js';
 import { log } from '../log.js';
+import { stripTrailingSlashes } from '../strings.js';
 import { AnthropicAgent } from './anthropic.js';
 // Re-exported so existing importers (and the tests) have one place to find it.
 import { sanitiseSchemaForLlm } from './schema.js';
@@ -263,7 +264,7 @@ export class ChatAgent {
     messages: ChatMessage[],
     tools: unknown[],
   ): Promise<{ ok: true; message: ChatMessage } | { ok: false; error: string }> {
-    const url = `${this.cfg.llm.baseUrl.replace(/\/+$/, '')}/chat/completions`;
+    const url = `${stripTrailingSlashes(this.cfg.llm.baseUrl)}/chat/completions`;
     try {
       const res = await fetch(url, {
         method: 'POST',
