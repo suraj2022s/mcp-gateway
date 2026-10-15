@@ -26,6 +26,20 @@ export default tseslint.config(
   js.configs.recommended,
   tseslint.configs.base,
   {
+    /*
+     * verify-render.mjs runs in NODE, not the browser.
+     *
+     * Everything else in this package is browser code, so no-undef is enabled
+     * with no Node globals in scope and it correctly reported `process` and
+     * `console` as undefined here. Declared explicitly rather than switching
+     * the rule off: in the browser files, an undefined global really is a bug.
+     */
+    files: ['verify-render.mjs'],
+    languageOptions: {
+      globals: { process: 'readonly', console: 'readonly' },
+    },
+  },
+  {
     files: ['src/**/*.{ts,tsx}'],
     languageOptions: {
       parserOptions: {

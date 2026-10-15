@@ -155,6 +155,33 @@ about.
 **This is the layer that would have caught all three bugs above.** It is the one
 to run before recording a demo or handing the repository to anyone.
 
+### 5a. The dashboard actually renders, `npm run verify:render`
+
+`services/dashboard/verify-render.mjs`. Opens the dashboard in a real headless
+Chromium, signs in, walks every link in the navigation, and fails on a
+Content-Security-Policy violation, a page error, a failed request or an empty
+`#root`.
+
+It exists because nothing else here opens the page. The 29 end-to-end
+assertions are HTTP statuses and JSON bodies, so a dashboard that returns 200
+and renders a blank screen passes every one of them. That is not hypothetical:
+the CSP added to the nginx config could have blocked the bundle, and the only
+symptom would have been an empty `<div id="root">` that no curl-based check can
+see.
+
+The navigation is DISCOVERED rather than listed. The first version guessed the
+labels and silently visited three views out of six, missing "API keys" and
+"Audit log" -- which are the two with the most inline styles, and therefore the
+two that matter most to `style-src`.
+
+```bash
+cd services/dashboard && npm run verify:render
+```
+
+It skips cleanly, rather than failing, when playwright-core or a browser binary
+is absent; `npx playwright install chromium` provides the latter. Not in CI, for
+the same reason as the two below it: a live cluster and a browser binary.
+
 ### 5. End to end, `make verify`
 
 `scripts/verify-e2e.sh`, 29 assertions, every item in the brief's definition of

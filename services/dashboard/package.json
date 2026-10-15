@@ -9,7 +9,8 @@
     "build": "tsc -b && vite build",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "verify:render": "node verify-render.mjs"
   },
   "dependencies": {
     "react": "19.3.0",
@@ -22,6 +23,7 @@
     "@vitejs/plugin-react": "6.1.2",
     "eslint": "^9.39.5",
     "eslint-plugin-react-hooks": "^5.2.0",
+    "playwright-core": "^1.64.1",
     "typescript": "5.9.3",
     "typescript-eslint": "^8.71.2",
     "vite": "8.3.4"
