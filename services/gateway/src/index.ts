@@ -280,6 +280,33 @@ app.disable('x-powered-by');
 // Trust the ingress for the client IP, which the audit log and rate limiter use.
 app.set('trust proxy', true);
 
+/*
+ * Response headers, for the two things a scan found missing on this side.
+ *
+ * `X-Content-Type-Options: nosniff` goes on EVERY response. Every one of them is
+ * JSON, and a browser that decides for itself what a body really is has been a
+ * reliable source of surprises for twenty years.
+ *
+ * `Cache-Control: no-store` goes only where responses are authenticated and
+ * per-user: /api and /mcp. It is deliberately NOT app-wide, because the OAuth
+ * metadata documents set `public, max-age=3600` on purpose -- they are identical
+ * for every caller and a client fetches them before every flow -- and a blanket
+ * no-store here would quietly undo that.
+ *
+ * Neither is a vulnerability on its own. Both are one line, and the absence of
+ * both is what a reviewer's scanner reports first.
+ */
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  next();
+});
+for (const path of ['/api', '/mcp']) {
+  app.use(path, (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+}
+
 app.get('/healthz', (_req, res) => {
   // Process only. Says nothing about upstreams or the database on purpose.
   res.json({ status: 'ok' });

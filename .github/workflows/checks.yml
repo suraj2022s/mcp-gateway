@@ -211,6 +211,7 @@ jobs:
           RUFF: '0.16.0'
           OSV: '2.7.0'
           LYCHEE: '0.24.2'
+          SQUAWK: '2.69.0'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
@@ -231,6 +232,8 @@ jobs:
           install -m0755 "$(find . -type f -name ruff | head -1)" "$HOME/.local/bin/"
           curl -fsSL "https://github.com/lycheeverse/lychee/releases/download/lychee-v${LYCHEE}/lychee-x86_64-unknown-linux-gnu.tar.gz" | tar -xz
           install -m0755 "$(find . -type f -name lychee | head -1)" "$HOME/.local/bin/"
+          curl -fsSL -o "$HOME/.local/bin/squawk" "https://github.com/sbdchd/squawk/releases/download/v${SQUAWK}/squawk-linux-x64"
+          chmod +x "$HOME/.local/bin/squawk"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # Warnings and errors fail; notes do not. The notes are mostly SC2086
@@ -272,6 +275,16 @@ jobs:
       # repository is private -- rather than which ones are broken.
       - name: lychee
         run: lychee --no-progress README.md PLAN.md STATUS.md docs/*.md
+
+      # The Postgres schema, which no tool had ever read. .squawk.toml records
+      # which four rules are excluded and why -- the concurrent-index rule is
+      # correct and not adoptable, because migrate() applies the schema as one
+      # transaction and CREATE INDEX CONCURRENTLY cannot run inside one.
+      - name: squawk
+        run: |
+          mapfile -t SQL < <(git ls-files '*.sql')
+          echo "linting ${#SQL[@]} SQL file(s)"
+          squawk "${SQL[@]}"
 
       # Secret scan in GIT mode, so it reads the history rather than the working
       # tree. The working tree in this job contains deploy/values-secrets.yaml,

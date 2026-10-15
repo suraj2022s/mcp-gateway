@@ -14,35 +14,8 @@ metadata:
     {{- include "platform.labels" . | nindent 4 }}
 data:
   default.conf: |
-    server {
-      listen 8080;
-      server_name _;
-      root /usr/share/nginx/html;
-      index index.html;
+    {{- include "platform.dashboardNginxConf" . | nindent 4 }}
 
-      # Single-page app: unknown paths serve index.html so client-side routing
-      # works on a hard refresh, rather than returning 404.
-      location / {
-        try_files $uri $uri/ /index.html;
-      }
-
-      # Hashed asset filenames are immutable, so they can be cached hard.
-      location /assets/ {
-        expires 1y;
-        add_header Cache-Control "public, immutable";
-      }
-
-      # index.html must never be cached, or a deploy leaves browsers pointing
-      # at asset filenames that no longer exist.
-      location = /index.html {
-        add_header Cache-Control "no-store";
-      }
-
-      location = /healthz {
-        access_log off;
-        return 200 "ok\n";
-      }
-    }
 ---
 apiVersion: v1
 kind: Service

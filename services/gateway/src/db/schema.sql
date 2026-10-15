@@ -5,6 +5,28 @@
 -- idempotent script is easier to read and to defend in a walkthrough, and it
 -- cannot drift from the code that uses it.
 
+-- Timeouts for this migration, set here rather than in the caller.
+--
+-- Db.migrate() applies this whole file as ONE query, which Postgres wraps in an
+-- implicit transaction, so both SETs are transaction-scoped and revert when it
+-- commits. They are in the file so that the safety travels WITH the schema and
+-- a linter can see it; the alternative was a SET in TypeScript that squawk
+-- cannot read and a reader of this file would never know about.
+--
+-- lock_timeout bounds waiting for a LOCK, not the work. It matters the day
+-- someone adds an index to a table that has grown: a non-concurrent build takes
+-- a lock that blocks writers, and this file cannot use CREATE INDEX
+-- CONCURRENTLY because that is illegal inside a transaction block. With this,
+-- such a deploy fails fast and crash-loops visibly instead of silently holding
+-- every writer on the platform behind a queued lock request.
+--
+-- statement_timeout is deliberately generous. The schema is small and runs
+-- against empty tables on a first boot, so 60s is nowhere near the work; it is
+-- there to turn a genuinely stuck statement into a failure rather than a hang.
+SET lock_timeout = '5s';
+SET statement_timeout = '60s';
+
+
 CREATE TABLE IF NOT EXISTS users (
   id            TEXT PRIMARY KEY,
   email         TEXT NOT NULL UNIQUE,

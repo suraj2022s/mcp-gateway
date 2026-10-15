@@ -1,0 +1,39 @@
+# squawk configuration.
+#
+# One rule is excluded, with a reason rather than to get a clean run.
+#
+# require-concurrent-index-creation fires on every CREATE INDEX in
+# services/gateway/src/db/schema.sql, because a non-concurrent build blocks
+# writes to the table. The advice is correct and it is not adoptable here:
+# Db.migrate() applies the whole schema as ONE query, which Postgres wraps in an
+# implicit transaction, and CREATE INDEX CONCURRENTLY cannot run inside a
+# transaction block. Splitting the schema into separately-committed statements
+# would trade the atomicity that makes a two-replica boot safe -- an advisory
+# lock plus one transaction -- for a property that only matters when a new index
+# is added to a table that already holds rows.
+#
+# That case is genuinely a hazard, and it is answered where it happens rather
+# than here: migrate() now sets `lock_timeout = '5s'`, so a build that would
+# block fails fast and crash-loops visibly instead of queueing every writer on
+# the platform behind it. See the comment in src/db/index.ts.
+excluded_rules = [
+  "require-concurrent-index-creation",
+
+  # prefer-bigint-over-int, three columns, none of which can overflow:
+  #   consecutive_failures  a probe counter, reset on success and bounded by
+  #                         unhealthyThreshold
+  #   call_timeout_ms       validated to a maximum of 120000 by the Zod schema
+  #                         on the API that writes it
+  #   duration_ms           one tool call's duration; the 32-bit limit is about
+  #                         24.8 DAYS
+  # The unbounded table, audit_log, already uses BIGSERIAL for its id, which is
+  # where the rule would have mattered.
+  "prefer-bigint-over-int",
+
+  # prefer-identity wants GENERATED ALWAYS AS IDENTITY instead of BIGSERIAL on
+  # audit_log.id. It is the SQL-standard spelling and a fair preference, but the
+  # column is already 64-bit, so adopting it buys portability rather than
+  # correctness -- at the cost of migrating a primary key on a table that holds
+  # the audit history. Not a trade worth making.
+  "prefer-identity",
+]

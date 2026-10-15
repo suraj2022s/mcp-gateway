@@ -220,6 +220,29 @@ export class Db {
     try {
       // Arbitrary but stable lock id, so concurrent replicas serialise here.
       await client.query('SELECT pg_advisory_lock($1)', [874_123_001]);
+      /*
+       * lock_timeout, so a migration that would block fails instead of waiting.
+       *
+       * squawk flags every CREATE INDEX in schema.sql for not using
+       * CONCURRENTLY, which blocks writes to the table while the index builds.
+       * The advice is right and not adoptable here: this applies the whole
+       * schema as ONE query, which Postgres wraps in an implicit transaction,
+       * and CREATE INDEX CONCURRENTLY cannot run inside a transaction block.
+       * Splitting it up would trade the atomicity that makes a two-replica boot
+       * safe for a property that matters only in one specific case.
+       *
+       * That case is real, though: on a first boot the tables are empty and
+       * index creation is instant, and on later boots IF NOT EXISTS makes it a
+       * no-op -- but adding a NEW index to a table that has grown would block
+       * writes for the length of the build, during a rolling deploy, while the
+       * previous pod is still serving. The audit log grows without bound, so
+       * that day will come.
+       *
+       * What is adopted is the lock_timeout squawk's own documentation
+       * recommends alongside it, and it lives at the top of schema.sql rather
+       * than here -- so the safety travels with the schema, a linter can verify
+       * it, and there is only one copy of it to keep correct.
+       */
       await client.query(sql);
       log.info('schema applied');
     } finally {
