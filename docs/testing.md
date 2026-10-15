@@ -164,6 +164,22 @@ Nothing reaches into the database to make an assertion pass.
 [traceability.md](traceability.md) maps each requirement to the assertion that
 proves it.
 
+**Four of those assertions cost money**, and it is worth knowing which. The chat
+agent checks make real multi-turn calls to a real model provider; the catalogue
+is about 22 KB of tool schemas and it goes in every round, up to six of them, so
+one pass through that section is a few tens of cents on Opus. Nothing once, and
+not nothing when the suite is run a dozen times in an afternoon:
+
+```bash
+SKIP_AGENT=true make verify     # 25 assertions, no billable calls
+make verify                     # all 29, including the agent
+```
+
+Iterate with the first and use the second when the answer about the agent is the
+one you actually need. The failure mode this exists to prevent is specific: an
+emptied balance surfaces as three failing agent assertions that read exactly like
+a bug in the agent, and are a billing message wrapped in a 400.
+
 Two details that cost time to get right, and would silently weaken the suite if
 reverted:
 

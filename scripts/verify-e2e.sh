@@ -411,7 +411,22 @@ echo "============= CHAT AGENT =============="
 # own /mcp endpoint, so these checks exercise the same auth, policy and audit
 # path as an external client. Skipped when no model key is configured, rather
 # than failing: the rest of the system does not depend on it.
-if ! grep -q 'llmApiKey: ""' "$SECRETS"; then
+# SKIP_AGENT=true opts out of the three checks below, which are the only ones
+# in this suite that cost money.
+#
+# Each agent check is a real multi-turn call to a real model provider. The
+# catalogue is about 22 KB of tool schemas and it goes in every round, up to
+# six of them, so one full run of this section is a few tens of cents on Opus.
+# That is nothing once, and it is not nothing when the suite is run a dozen
+# times in an afternoon of iterating -- which is exactly how an account gets
+# emptied, with the first symptom being three failures that look like a bug in
+# the agent and are actually a billing message.
+#
+# So: iterate with SKIP_AGENT=true, and run the full suite when the answer
+# about the agent is the one you actually need.
+if [[ "${SKIP_AGENT:-false}" == "true" ]]; then
+  note "chat agent checks skipped: SKIP_AGENT=true, so no billable model calls were made"
+elif ! grep -q 'llmApiKey: ""' "$SECRETS"; then
   # A model call with tool rounds takes tens of seconds, so this one does not
   # use the default 30 s limit.
   CHAT="$(API_TIMEOUT=180 api POST /api/chat '{"message":"How many orders came in today, and what is the total revenue?"}')"
