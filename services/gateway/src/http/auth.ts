@@ -313,27 +313,86 @@ async function principalFromOAuthToken(
 }
 
 /**
- * Host header allowlist.
+ * Host and Origin validation.
  *
- * The MCP spec asks servers to validate Host and Origin, because a page in the
- * user's browser can otherwise be made to resolve a name to 127.0.0.1 and talk
- * to a local server, which is DNS rebinding. Empty configuration means "accept
- * anything", which is only appropriate behind an ingress that already pins the
- * host.
+ * WHY ORIGIN IS CHECKED SEPARATELY FROM THE ALLOWLIST
+ *
+ * The Streamable HTTP transport says a server MUST validate the Origin header.
+ * The reason is DNS rebinding: a page in the user's browser resolves a name it
+ * controls to 127.0.0.1, then talks to a server listening there. Host pinning
+ * blunts that, and in this deployment Traefik already matches the host, which
+ * is why `allowedHosts` is deliberately empty locally and set in production.
+ *
+ * Traefik does NOT look at Origin, so nothing covered it. This function was
+ * called requireAllowedHost and its own doc comment said the spec "asks servers
+ * to validate Host and Origin" -- describing a control it did not implement.
+ * That is the same shape as the tool-name classifier in 67694d7: documentation
+ * claiming a concept while the code covered a narrower case. An independent MCP
+ * conformance run reported it as a failed MUST, which is how it surfaced.
+ *
+ * THE RULE, AND WHY IT NEEDS NO CONFIGURATION
+ *
+ * An Origin, when present, must be same-origin with the Host being addressed.
+ * A browser sets Origin itself and cannot forge it, so a cross-site request
+ * carries an Origin that differs from the Host -- which is exactly the rebinding
+ * and CSRF case. A non-browser client sends no Origin at all and proceeds, as
+ * the spec allows. So the check works with `allowedHosts` empty, which matters:
+ * the earlier early-return meant an unconfigured deployment validated nothing,
+ * and unconfigured is the local default.
+ *
+ * When `allowedHosts` IS set, an Origin naming any allowed host is accepted
+ * too, so a dashboard served from one of several pinned hostnames still works.
  */
-export function requireAllowedHost(allowed: string[]) {
+export function requireAllowedHostAndOrigin(allowed: string[]) {
+  const allowLower = allowed.map((a) => a.toLowerCase());
+  const bareOf = (h: string) => h.toLowerCase().split(':')[0];
+
   return (req: Request, res: Response, next: NextFunction): void => {
-    if (allowed.length === 0) {
-      next();
-      return;
-    }
     const host = (req.headers.host ?? '').toLowerCase();
-    const bare = host.split(':')[0];
-    if (allowed.some((a) => a.toLowerCase() === host || a.toLowerCase() === bare)) {
-      next();
-      return;
+
+    // Host: only when an allowlist is configured. Empty means "whatever the
+    // ingress let through", which is the documented local posture.
+    if (allowLower.length > 0) {
+      const bare = bareOf(host);
+      if (!allowLower.some((a) => a === host || a === bare)) {
+        log.warn('rejected request with unexpected Host header', { host });
+        res.status(421).json({ error: `Host "${host}" is not in the allowed list` });
+        return;
+      }
     }
-    log.warn('rejected request with unexpected Host header', { host });
-    res.status(421).json({ error: `Host "${host}" is not in the allowed list` });
+
+    // Origin: always, when the header is present.
+    // An ABSENT Origin proceeds: that is a non-browser client, which the spec
+    // allows. A literal `Origin: null` does NOT -- browsers send it from
+    // sandboxed iframes, file:// documents and some cross-origin redirects, all
+    // of which are attacker-influenced contexts, and no real MCP client sends
+    // it. Absent and "null" are different answers and are treated differently.
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin !== '') {
+      if (origin.toLowerCase() === 'null') {
+        log.warn('rejected request with a null Origin');
+        res.status(403).json({ error: 'a null Origin is not allowed' });
+        return;
+      }
+      let originHost: string;
+      try {
+        originHost = new URL(origin).host.toLowerCase();
+      } catch {
+        log.warn('rejected request with unparseable Origin', { origin });
+        res.status(403).json({ error: `Origin "${origin}" is not a valid origin` });
+        return;
+      }
+      const sameAsHost = originHost === host || bareOf(originHost) === bareOf(host);
+      const onAllowlist = allowLower.some(
+        (a) => a === originHost || bareOf(a) === bareOf(originHost),
+      );
+      if (!sameAsHost && !onAllowlist) {
+        log.warn('rejected request with untrusted Origin', { origin, host });
+        res.status(403).json({ error: `Origin "${origin}" is not allowed for host "${host}"` });
+        return;
+      }
+    }
+
+    next();
   };
 }

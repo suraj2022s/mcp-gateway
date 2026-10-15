@@ -29,7 +29,8 @@ import { createApiRouter } from './http/api.js';
 import { createOAuthRouter } from './http/oauth-routes.js';
 import { StoreProvisioner } from './stores/provisioner.js';
 import { HostedServerManager } from './stores/hosted.js';
-import { authenticateMcpRequest, requireAllowedHost, requireAnyAuth } from './http/auth.js';
+import { authenticateMcpRequest, requireAllowedHostAndOrigin, requireAnyAuth } from './http/auth.js';
+import { createMcpBodyParser } from './http/mcp-body.js';
 import { RateLimiter, rateLimit } from './http/ratelimit.js';
 import { createMetricsHandler } from './http/metrics.js';
 import { hashPassword } from './auth/password.js';
@@ -332,14 +333,32 @@ if (cfg.oauth.enabled) {
    * "redirect_uris is required" to a request that plainly contained them, which
    * then failed every downstream step for want of a client_id.
    *
-   * Scoped to this router rather than the whole app, so the 4 MB limit on /mcp
-   * and the 1 MB limit on /api stay as they are.
+   * SCOPED TO /oauth, and that word has to be in the mount for it to be true.
+   *
+   * This read `app.use(urlencoded, json, createOAuthRouter(...))` with a comment
+   * saying it was "scoped to this router rather than the whole app, so the 4 MB
+   * limit on /mcp and the 1 MB limit on /api stay as they are". A path-less
+   * app.use mounts every argument app-wide, so both limits were replaced by
+   * 64 kB for every request, and the comment described an intention rather than
+   * the code.
+   *
+   * The effect was worse than a wrong number. With oauth enabled -- the
+   * PRODUCTION configuration -- any MCP request over 64 kB was answered with an
+   * HTML "Payload Too Large" page by Express's default error handler, so a tool
+   * call carrying a document, a long description or a batch failed with
+   * non-JSON-RPC in production and worked locally whenever oauth was off. It
+   * also intercepted malformed bodies before /mcp's own parser, which is why
+   * /mcp returned HTML instead of a JSON-RPC -32700.
+   *
+   * The .well-known routes need no parser, being GETs, so /oauth is the whole
+   * of the surface that does.
    */
   app.use(
+    '/oauth',
     express.urlencoded({ extended: false, limit: '64kb' }),
     express.json({ limit: '64kb' }),
-    createOAuthRouter({ cfg, db }),
   );
+  app.use(createOAuthRouter({ cfg, db }));
   log.info('oauth enabled', {
     issuer: cfg.oauth.publicUrl,
     resource: `${cfg.oauth.publicUrl}/mcp`,
@@ -371,10 +390,12 @@ app.get('/readyz', async (_req, res) => {
  * authInfo. The SDK handler performs no token verification of its own, which is
  * the correct split: the transport should not be guessing at identity.
  */
+const mcpBody = createMcpBodyParser(express.json({ limit: '4mb' }));
+
 app.post(
   '/mcp',
-  requireAllowedHost(cfg.allowedHosts),
-  express.json({ limit: '4mb' }),
+  requireAllowedHostAndOrigin(cfg.allowedHosts),
+  mcpBody,
   async (req, res) => {
     const principal = await authenticateMcpRequest(db, cfg, req, res);
     if (!principal) return; // 401 already written

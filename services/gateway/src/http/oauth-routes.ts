@@ -104,9 +104,29 @@ export function createOAuthRouter(deps: { cfg: Config; db: Db }): Router {
   // them before every flow.
   const metadataHeaders = { 'cache-control': 'public, max-age=3600' };
 
-  router.get('/.well-known/oauth-protected-resource', (_req, res) => {
+  /*
+   * Served at BOTH the root and the endpoint-path-suffixed URL.
+   *
+   * RFC 9728 constructs the metadata URL by inserting
+   * /.well-known/oauth-protected-resource between the host and the RESOURCE'S
+   * PATH. This gateway's resource is <publicUrl>/mcp, so the constructed URL is
+   * <publicUrl>/.well-known/oauth-protected-resource/mcp -- and only the root
+   * form was served, so that one returned 404.
+   *
+   * In practice the root form is the one clients reach, because the
+   * WWW-Authenticate challenge advertises an absolute URL and the MCP spec says
+   * clients MUST use what is advertised. But a client that constructs the URL
+   * from the resource identifier instead, which is what RFC 9728 describes, got
+   * nothing. An independent conformance run did exactly that and reported it.
+   *
+   * Both paths return the same document, so neither kind of client has to be
+   * right about which one exists.
+   */
+  const prm = (_req: Request, res: Response): void => {
     res.set(metadataHeaders).json(protectedResourceMetadata(cfg));
-  });
+  };
+  router.get('/.well-known/oauth-protected-resource', prm);
+  router.get('/.well-known/oauth-protected-resource/mcp', prm);
 
   /*
    * Served at BOTH paths.

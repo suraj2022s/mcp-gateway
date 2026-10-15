@@ -55,9 +55,16 @@ mcp() { # method params mcpName key
 }
 
 echo "=== scaling the gateway to 2 replicas"
-helm upgrade urumi charts/platform -n urumi \
-  -f deploy/values-platform-local.yaml -f deploy/values-secrets.yaml \
-  --set host=app.localtest.me --set stores.enabled=true --set gateway.replicas=2 \
+# --reuse-values, so this script changes the REPLICA COUNT and nothing else.
+#
+# It used to re-specify the values files and a hand-written set of --set flags,
+# which silently dropped every flag it did not happen to mention. Running the
+# full suite therefore left the platform with oauth.enabled and hosted.enabled
+# OFF, because this script runs last and restored a narrower configuration than
+# it found -- so a demo recorded straight after `make verify` would have had no
+# OAuth and no hosted servers, and nothing would have said so.
+helm upgrade urumi charts/platform -n urumi --reuse-values \
+  --set gateway.replicas=2 \
   --wait --timeout 300s 2>&1 | grep -E "STATUS:|Error" | head -2
 
 READY=$(kubectl -n urumi get deploy urumi-platform-gateway -o jsonpath='{.status.readyReplicas}')
@@ -147,9 +154,10 @@ AUD=$(kubectl -n urumi exec "$PG" -- psql -U urumi -d urumi -A -t -c \
 
 echo
 echo "=== scaling back to 1"
-helm upgrade urumi charts/platform -n urumi \
-  -f deploy/values-platform-local.yaml -f deploy/values-secrets.yaml \
-  --set host=app.localtest.me --set stores.enabled=true \
+# Back to one replica, again touching only that value, so the deployment is
+# left exactly as it was found.
+helm upgrade urumi charts/platform -n urumi --reuse-values \
+  --set gateway.replicas=1 \
   --wait --timeout 300s 2>&1 | grep -E "STATUS:|Error" | head -2
 
 echo

@@ -633,7 +633,7 @@ Every row can be checked. "no test" means exactly that. Paths under
 | `cacheScope: private` on `tools/list` | `src/mcp/server.ts` | `verify-e2e.sh`: "so a shared cache cannot leak one member's list to another" |
 | Stateless per request; a fresh `Server` per request | `src/mcp/server.ts` (`createMcpHandler`) | no direct test; both protocol eras asserted live in `verify-e2e.sh` |
 | Call re-issued through our client, not body-forwarded | `src/mcp/upstream.ts` (`callTool`) | no test |
-| Host header allowlist | `src/http/auth.ts` (`requireAllowedHost`) | no test |
+| Host and Origin validation | `src/http/auth.ts` (`requireAllowedHostAndOrigin`) | `test/host-origin.test.ts`, 10 assertions |
 | Refuses to boot on a missing or placeholder secret | `src/config.ts` (`required`) | no test |
 | Default-deny NetworkPolicy; MCP servers reachable only by the gateway | `charts/store/templates/networkpolicy.yaml`, `charts/platform/templates/networkpolicy.yaml` | `verify-e2e.sh`: unreachable from an unrelated namespace, no Ingress and no NodePort; `scripts/netpol-proof.sh` |
 | Store credential is a `shop_manager`, not an administrator | `charts/store/templates/bootstrap-configmap.yaml` | no test |

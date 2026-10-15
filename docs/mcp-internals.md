@@ -61,12 +61,12 @@ exercised rather than imagined.
 
    ```ts
    app.post('/mcp',
-     requireAllowedHost(cfg.allowedHosts),
+     requireAllowedHostAndOrigin(cfg.allowedHosts),
      express.json({ limit: '4mb' }),
      async (req, res) => { … });
    ```
 
-3. **Host-header check**, `requireAllowedHost` in `src/http/auth.ts`. Lowercases
+3. **Host and Origin check**, `requireAllowedHostAndOrigin` in `src/http/auth.ts`. Lowercases
    `Host`, also compares the bare host with the port stripped, and answers `421`
    on a mismatch. An **empty** `ALLOWED_HOSTS` means accept anything, which is
    the local default (`charts/platform/values.yaml`, `gateway.allowedHosts: []`)
@@ -1122,7 +1122,7 @@ model's tool callback, `client.callTool({ name, arguments: args },
 ### Why that means there is no second permission path
 
 The loopback request re-enters `app.post('/mcp', …)` and walks **every** step of
-section 1: `requireAllowedHost`, `express.json`, `authenticateMcpRequest` — which
+section 1: `requireAllowedHostAndOrigin`, `express.json`, `authenticateMcpRequest` — which
 finds the `urumi_session` cookie and calls `principalFromSession` — the `req.auth`
 assignment, the rate limiter, `visibleTools` filtered by that user's role, the
 exact-match lookup, the call-time policy re-check, the SSRF guard, the header
