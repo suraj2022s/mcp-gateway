@@ -166,6 +166,9 @@ jobs:
           ACTIONLINT: '1.7.12'
           KUBECONFORM: '0.8.0'
           GITLEAKS: '8.30.1'
+          HADOLINT: '2.15.1'
+          RUFF: '0.16.0'
+          OSV: '2.7.0'
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.local/bin"
@@ -178,6 +181,12 @@ jobs:
           install -m0755 kubeconform "$HOME/.local/bin/"
           curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS}/gitleaks_${GITLEAKS}_linux_x64.tar.gz" | tar -xz
           install -m0755 gitleaks "$HOME/.local/bin/"
+          curl -fsSL -o "$HOME/.local/bin/hadolint" "https://github.com/hadolint/hadolint/releases/download/v${HADOLINT}/hadolint-linux-x86_64"
+          chmod +x "$HOME/.local/bin/hadolint"
+          curl -fsSL -o "$HOME/.local/bin/osv-scanner" "https://github.com/google/osv-scanner/releases/download/v${OSV}/osv-scanner_linux_amd64"
+          chmod +x "$HOME/.local/bin/osv-scanner"
+          curl -fsSL "https://github.com/astral-sh/ruff/releases/download/${RUFF}/ruff-x86_64-unknown-linux-gnu.tar.gz" | tar -xz
+          install -m0755 "$(find . -type f -name ruff | head -1)" "$HOME/.local/bin/"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       # Warnings and errors fail; notes do not. The notes are mostly SC2086
@@ -191,6 +200,27 @@ jobs:
 
       - name: actionlint
         run: actionlint
+
+      # Dockerfiles. Warnings fail, info does not; .hadolint.yaml records which
+      # three rules are ignored and why. It found that both images ran a pipe
+      # without pipefail, so a checksum verification depended on which command
+      # happened to be last in the pipeline.
+      - name: hadolint
+        run: |
+          mapfile -t DF < <(git ls-files | grep -i dockerfile)
+          echo "linting ${#DF[@]} Dockerfiles"
+          hadolint "${DF[@]}" < /dev/null
+
+      # The two Python checking scripts, never linted before. ruff.toml explains
+      # why PL is narrowed to PLE and PLW: the refactor family is complexity
+      # opinion, and pyflakes -- the part that finds bugs -- was clean already.
+      - name: ruff
+        run: ruff check scripts/
+
+      # Dependency advisories from OSV, across all four lockfiles. `npm audit`
+      # agrees, but OSV draws on a wider advisory set.
+      - name: osv-scanner
+        run: osv-scanner scan source --recursive .
 
       # Secret scan in GIT mode, so it reads the history rather than the working
       # tree. The working tree in this job contains deploy/values-secrets.yaml,

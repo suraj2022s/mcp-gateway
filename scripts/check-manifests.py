@@ -100,14 +100,18 @@ def check(where, condition, msg):
 def render(args):
     """helm template, as JSON documents."""
     cmd = ['helm', 'template', 'release'] + args + ['-f', str(SECRETS)]
-    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    # check=False stated explicitly: the return code is inspected below, and a
+    # non-zero helm exit is a RESULT here rather than an exception. Leaving it
+    # implicit reads the same as forgetting it, which is how a failed render
+    # gets mistaken for an empty one.
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         return None, proc.stderr.strip().splitlines()[:3]
     # Convert YAML stream to JSON without a yaml dependency, via helm's own
     # ability to emit... it cannot, so parse the stream minimally with PyYAML if
     # present, else fall back to a text-mode subset of the checks.
     try:
-        import yaml  # noqa: PLC0415
+        import yaml
     except ImportError:
         return 'NOYAML', proc.stdout
     docs = [d for d in yaml.safe_load_all(proc.stdout) if d]
@@ -259,7 +263,7 @@ def check_render(chart, profile, docs, raw):
         if seed:
             try:
                 entries = json.loads(seed)
-            except Exception as exc:
+            except (ValueError, TypeError) as exc:
                 fail(where, 'SEED_SERVERS is not valid JSON: %s' % exc)
                 entries = []
             check(where, len(entries) >= 3, 'SEED_SERVERS registers at least 3 upstreams (%d)' % len(entries))
@@ -294,7 +298,7 @@ def main():
         return 2
 
     try:
-        import yaml  # noqa: F401,PLC0415
+        import yaml  # noqa: F401
     except ImportError:
         print('PyYAML is required: pip install pyyaml')
         return 2

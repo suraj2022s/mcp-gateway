@@ -54,7 +54,7 @@
  * and write.
  */
 
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { Config } from '../config.js';
 
 /** The scopes this resource understands. Deliberately two. */
@@ -102,17 +102,20 @@ export function randomToken(): string {
   return randomBytes(32).toString('base64url');
 }
 
-/**
- * Constant-time comparison of two hex digests.
+/*
+ * Constant-time hash comparison lives in auth/keys.ts, not here.
  *
- * Buffer.from(hex, 'hex') returns an EMPTY buffer for malformed input rather
- * than throwing, so two invalid values would compare equal. The shape check is
- * what stops that, and this is the same lesson the API-key code already learned.
+ * There used to be a second copy of hashesEqual in this file, byte-equivalent
+ * in behaviour to the one in keys.ts and imported by nothing. Its own comment
+ * admitted the duplication -- "the same lesson the API-key code already
+ * learned" -- which is the tell: a security primitive that exists twice gets
+ * hardened once. knip found it, reporting an export nothing imports.
+ *
+ * OAuth tokens do not need it in any case. They are looked up by hash through
+ * an indexed equality in Postgres rather than compared in this process, so
+ * there is no comparison here to make constant-time. If that ever changes,
+ * import hashesEqual from auth/keys.ts rather than writing a third one.
  */
-export function hashesEqual(a: string, b: string): boolean {
-  if (!/^[0-9a-f]{64}$/.test(a) || !/^[0-9a-f]{64}$/.test(b)) return false;
-  return timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
-}
 
 /**
  * This server's canonical URI, which is the audience every token is bound to.

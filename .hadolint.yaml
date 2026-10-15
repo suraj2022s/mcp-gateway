@@ -1,0 +1,26 @@
+# hadolint configuration.
+#
+# Warnings and errors fail; info does not. Three rules are ignored, each for a
+# reason rather than to get a green tick.
+failure-threshold: warning
+
+ignored:
+  # DL3018 / DL3008 -- "pin versions in apk add / apt-get install".
+  #
+  # Sound advice in general, and the wrong trade here. Both base images are
+  # already pinned to an exact tag (alpine:3.22, wordpress:7.1.3-php8.4-apache),
+  # which bounds the package set. Alpine and Debian serve only the CURRENT patch
+  # version of a package for a given release, so an exact pin starts failing the
+  # build within weeks of being written, and the usual response to a build that
+  # fails for no good reason is to stop pinning anything. Everything that
+  # actually matters for supply chain here IS pinned and checksum-verified: the
+  # helm tarball, WP-CLI, the Storefront theme.
+  - DL3018
+  - DL3008
+  # DL3002 -- "last USER should not be root".
+  #
+  # The WordPress image must end as root: Apache binds port 80 and the entrypoint
+  # chowns wp-content before dropping privileges. This is the same constraint
+  # that holds the store namespace at Pod Security `baseline` rather than
+  # `restricted`, and it is documented there too.
+  - DL3002

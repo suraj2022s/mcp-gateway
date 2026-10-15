@@ -68,8 +68,8 @@ def main() -> int:
     if '--list' in sys.argv:
         print('| | Assertion label |')
         print('|---|---|')
-        for i, l in enumerate(labels, 1):
-            print('| E%d | %s |' % (i, l.replace('|', '\\|')))
+        for i, label in enumerate(labels, 1):
+            print('| E%d | %s |' % (i, label.replace('|', '\\|')))
         return 0
 
     doc = DOC.read_text(encoding='utf-8')

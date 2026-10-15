@@ -1,0 +1,43 @@
+# Ruff, scoped to the rules that find bugs.
+#
+# The default selection reported forty findings across two scripts, and
+# thirty-six of them were UP031: "use format specifiers instead of percent
+# format". That is a style modernisation, not a defect, and `'%s: %s' % (a, b)`
+# is not wrong. Taking the default would have meant either thirty-six edits
+# nobody asked for or a permanently red check, and a check nobody can get to
+# zero is a check nobody reads.
+#
+# Pyflakes (F) is the part that actually finds bugs -- undefined names, unused
+# imports, shadowed variables -- and it passed clean from the start. The rest
+# selected here earn their place:
+#
+#   E, F    pycodestyle errors and pyflakes
+#   B       bugbear: mutable default arguments, assert-on-tuple, and similar
+#   PL      pylint's error and warning subset
+#   RUF     ruff's own, including unused noqa directives
+#
+# UP is deliberately absent. This mirrors the reasoning in
+# services/gateway/eslint.config.mjs: every rule here answers "does this find a
+# bug", not "is this tidier".
+line-length = 110
+
+[lint]
+# PLE and PLW, not the whole of PL. Selecting PL pulled in pylint's REFACTOR
+# family -- too many branches, too many statements, magic value in comparison --
+# which are complexity opinions about a checking script whose whole job is to be
+# a long list of assertions. Nine findings, none of them a bug. The same mistake
+# as taking typescript-eslint's recommended preset, caught the same way.
+select = ["E", "F", "B", "PLE", "PLW", "RUF"]
+
+ignore = [
+  # Line length. These scripts exceed it inside long assertion messages, where
+  # wrapping the message hurts readability more than the width does.
+  "E501",
+  # "Consider iterable unpacking instead of concatenation." Style.
+  "RUF005",
+  # "Using the global statement is discouraged." The two counters in
+  # check-manifests.py are module-level on purpose: every check() call bumps
+  # them, and threading an accumulator through sixty assertions to avoid a
+  # keyword would make the script harder to read, not safer.
+  "PLW0603",
+]

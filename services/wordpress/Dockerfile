@@ -29,6 +29,11 @@ ARG STOREFRONT_VERSION=4.6.2
 
 USER root
 
+# pipefail, for the same reason as the gateway image: the WP-CLI download is
+# checksum-verified through a pipe, and that check must not depend on which
+# command happens to be last.
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
 RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends curl unzip less default-mysql-client; \

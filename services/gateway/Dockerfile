@@ -43,6 +43,12 @@ RUN npm ci --omit=dev
 FROM alpine:3.22 AS helm
 ARG HELM_VERSION=3.22.0
 ARG TARGETARCH=amd64
+# pipefail before any RUN containing a pipe. The checksum below happens to be
+# safe without it -- `echo ... | sha256sum -c -` ends in the verifier, so the
+# pipeline carries the verifier's status -- but that is a property of the
+# command order, and a later edit that puts the verifier anywhere but last
+# would silently stop checking anything. Cheaper to make the shell strict.
+SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 RUN apk add --no-cache curl tar
 WORKDIR /tmp
 RUN set -eux; \
