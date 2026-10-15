@@ -69,8 +69,11 @@ test('.partial() on the REFINED schema throws, which is why they are separate', 
   // Pinned so nobody "simplifies" the two schemas back into one. This asserts
   // the Zod behaviour the separation exists to avoid.
   assert.throws(
-    // @ts-expect-error -- the types allow this; the runtime does not. That gap
-    // is the whole reason this file exists.
+    // No @ts-expect-error here, and that absence is the point: the type checker
+    // raises nothing at all for this call. Zod's types permit `.partial()` on a
+    // refined schema and only the runtime refuses it, which is precisely the gap
+    // this file exists to cover. A directive here would itself be an error --
+    // which is how it was found, once the tests started being type-checked.
     () => upstreamInput.partial(),
     /refinement/i,
   );

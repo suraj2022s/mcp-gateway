@@ -58,7 +58,7 @@ test('a TRUNCATED auth tag is refused', () => {
   for (const n of [4, 8, 12, 13, 14, 15]) {
     assert.throws(
       () => decryptSecret(withField(stored, 2, full.subarray(0, n)), key),
-      (err: unknown) => err instanceof DecryptFailed && /auth tag/.test((err as Error).message),
+      (err: unknown) => err instanceof DecryptFailed && /auth tag/.test((err).message),
       `a ${n}-byte tag must be refused by name`,
     );
   }
@@ -80,7 +80,7 @@ test('a wrong-length nonce is refused', () => {
   for (const n of [8, 11, 13, 16]) {
     assert.throws(
       () => decryptSecret(withField(stored, 1, randomBytes(n)), key),
-      (err: unknown) => err instanceof DecryptFailed && /nonce/.test((err as Error).message),
+      (err: unknown) => err instanceof DecryptFailed && /nonce/.test((err).message),
       `a ${n}-byte nonce must be refused`,
     );
   }
@@ -93,7 +93,7 @@ test('a full-length but WRONG tag still fails, vaguely', () => {
   const stored = encryptSecret(SECRET, key);
   assert.throws(() => decryptSecret(withField(stored, 2, randomBytes(16)), key), (err: unknown) => {
     assert.ok(err instanceof DecryptFailed);
-    assert.match((err as Error).message, /could not decrypt/);
+    assert.match((err).message, /could not decrypt/);
     return true;
   });
 });

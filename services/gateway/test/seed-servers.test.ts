@@ -98,7 +98,7 @@ test('the credential itself is never carried in the config, only the env var nam
     parseSeedServers,
   );
   assert.equal(
-    (only as Record<string, unknown>).credential,
+    (only as unknown as Record<string, unknown>).credential,
     undefined,
     'a literal credential in a seed entry must be dropped, not carried through',
   );

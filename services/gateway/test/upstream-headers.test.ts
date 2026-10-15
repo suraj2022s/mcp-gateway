@@ -61,6 +61,38 @@ function cfg(): Config {
     // it, which is exactly how a Kubernetes Service name is treated.
     upstreamAllowSuffixes: ['.localtest.me'],
     upstreamAllowPublicHttps: false,
+
+    // The seven fields below were added to Config AFTER this fixture was
+    // written -- oauth, hosted, stores and toolSearchThreshold are all later
+    // features -- and nothing noticed, because the test files were never
+    // type-checked. The fixture type-asserted `Config` while being a different
+    // shape, so any code path reading one of these got undefined here and a
+    // real value in production. Filled in rather than cast away.
+    catalogIntervalMs: 300_000,
+    seedServers: [],
+    shutdownDrainMs: 0,
+    toolSearchThreshold: 50,
+    oauth: { enabled: false, publicUrl: '' },
+    stores: {
+      enabled: false,
+      namespacePrefix: 'store-',
+      hostTemplate: '',
+      mcpUrlTemplate: '',
+      chartPath: '',
+      helmBinary: 'helm',
+      extraValuesFiles: [],
+      timeoutMs: 0,
+      maxPerUser: 0,
+    },
+    hosted: {
+      enabled: false,
+      chartPath: '',
+      namespace: 'urumi',
+      port: 8080,
+      path: '/mcp',
+      timeoutMs: 0,
+      maxServers: 0,
+    },
   };
 }
 
@@ -97,6 +129,14 @@ function row(port: number, overrides: Partial<UpstreamRow> = {}): UpstreamRow {
     // Ends in the allowed suffix AND resolves to 127.0.0.1, so the request
     // actually arrives at the stub listener.
     url: `http://upstream.localtest.me:${port}/mcp`,
+    // Both required on UpstreamRow, and both absent here until the tests were
+    // typed. `source` says where the server came from and `image` is nullable
+    // rather than optional, so a row without them is not a row this code can
+    // be given -- and a fixture that omits them is testing a shape that cannot
+    // reach production.
+    source: 'url',
+    image: null,
+    hosted_release: null,
     enabled: true,
     credential_header: null,
     credential_ciphertext: null,

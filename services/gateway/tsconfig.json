@@ -10,7 +10,15 @@
     "noUncheckedIndexedAccess": false,
     "noImplicitOverride": true,
     "exactOptionalPropertyTypes": false,
-    "declaration": false,
+    // Declarations ARE emitted, so the tests can import from dist/ with types.
+    //
+    // Several tests must import the BUILT output rather than the source: those
+    // modules import siblings using compiled `.js` specifiers, which
+    // --experimental-strip-types cannot resolve against the TypeScript. With
+    // declaration off those imports were `any`, so a test could assert on a
+    // promise, or on a field that no longer exists, and pass regardless. The
+    // .d.ts files cost a few kilobytes in an image that is already 374 MB.
+    "declaration": true,
     "sourceMap": true,
     "skipLibCheck": true,
     "esModuleInterop": true,

@@ -11,8 +11,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "tsc -p tsconfig.json --watch",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test --experimental-strip-types test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.eslint.json --noEmit",
+    "test": "tsc -p tsconfig.eslint.json --noEmit && node --test --experimental-strip-types test/*.test.ts",
     "lint": "eslint ."
   },
   "dependencies": {
