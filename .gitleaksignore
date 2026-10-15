@@ -1,0 +1,13 @@
+# Fingerprints gitleaks should not report, each with a reason.
+#
+# This file is for occurrences already in the HISTORY, which cannot be edited
+# away. Anything still in the working tree gets fixed at the source instead --
+# see the rename in services/gateway/test/secretbox-tag.test.ts.
+
+# A test fixture in secretbox-tag.test.ts, the plaintext fed to encryptSecret so
+# the round trip can be asserted. It was written as 'woo_consumer_secret_abc123',
+# which gitleaks matched as a generic API key -- correctly, because a scanner
+# cannot tell a fixture from a live credential and should not guess. The constant
+# has since been renamed to something unmistakably inert; this entry covers the
+# one commit that still carries the old spelling.
+514a322304533da2f9eab6a8c1bf992d540b1e83:services/gateway/test/secretbox-tag.test.ts:generic-api-key:31

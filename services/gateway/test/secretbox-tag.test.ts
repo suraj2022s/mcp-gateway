@@ -28,7 +28,12 @@ import { randomBytes } from 'node:crypto';
 import { encryptSecret, decryptSecret, DecryptFailed } from '../dist/crypto/secretbox.js';
 
 const key = randomBytes(32);
-const SECRET = 'woo_consumer_secret_abc123';
+// Deliberately not shaped like a credential. The first version of this was
+// 'woo_consumer_secret_abc123', which gitleaks matched as a generic API key and
+// which failed CI -- correctly, since the scanner cannot tell a fixture from the
+// real thing and should not try. A test about protecting secrets is a poor place
+// to write something that looks like one.
+const SECRET = 'plaintext-under-test-not-a-credential';
 
 /** Rebuild a stored blob with one field replaced. */
 function withField(stored: string, index: number, value: Buffer): string {
