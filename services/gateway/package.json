@@ -29,6 +29,7 @@
     "@types/node": "22.18.8",
     "@types/pg": "8.15.6",
     "eslint": "^9.39.5",
+    "fast-check": "^3.23.2",
     "typescript": "5.9.3",
     "typescript-eslint": "^8.71.2"
   }
