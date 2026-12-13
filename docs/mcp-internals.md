@@ -1386,7 +1386,7 @@ assertion. Current result: 29 passed, 0 failed.
 Unit tests, which need no cluster:
 
 ```bash
-cd services/gateway  && npm test   # 56 tests: naming 14, security 31, agent 6, upstream-headers 5
+cd services/gateway  && npm test   # 168 tests
 cd services/woo-mcp  && npm test   # 15 tests, all timezone arithmetic
 ```
 

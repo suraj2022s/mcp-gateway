@@ -6,7 +6,7 @@ Five layers, each one justified by something that actually broke. Run them all:
 make check-brief       # all 66 deliverables the brief names are present
 make check-docs        # the traceability matrix still matches the suite
 make lint              # charts render, and 186 manifest invariants hold
-make test              # 96 unit tests across both services
+make test              # 183 unit tests across both services
 make verify-cold-start # the gateway seeds itself from an EMPTY database
 make verify            # 29 end-to-end assertions against the live cluster
 ```

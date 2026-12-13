@@ -9,10 +9,9 @@ timeout = 20
 accept = [200, 206, 429]
 
 exclude = [
-  # The CI badge and its workflow page. These 404 for an UNAUTHENTICATED client
-  # because this repository is private; they render correctly for anyone who can
-  # see the repo. Nothing to fix, and nothing a link checker can verify.
-  '^https://github\.com/suraj2022s/urumi-mcp-gateway/actions',
+  # The CI badge and its workflow page. They 404 until the workflow has run once
+  # on this repository, so a link checker inside that same run cannot verify them.
+  '^https://github\.com/suraj2022s/mcp-gateway/actions',
   # Hostnames that only resolve on a developer's machine or inside the cluster.
   'localtest\.me',
   'localhost',

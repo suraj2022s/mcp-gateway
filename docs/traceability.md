@@ -187,7 +187,7 @@ uid 33 but Apache starts as root to bind port 80. Every other workload sets
 | Provider is configuration, not code | `services/gateway/src/config.ts` (`resolveProvider`, inferred from the model name); `llm.*` in the platform values | `grep -n 'llm:' -A6 deploy/values-platform-local.yaml`; `agent.test.ts`: `'gateway tool names already satisfy the Anthropic tool-name rule'` |
 | Schemas survive a non-Anthropic provider | `services/gateway/src/agent/schema.ts` | `agent.test.ts`: `'a JSON Schema keyword that function-calling APIs reject is removed'`, `'anyOf collapses to its first object branch rather than being dropped'`, `'nested properties and array items are cleaned recursively'`, `'a non-object schema degrades to an object schema instead of throwing'`, `'cleanup terminates on a deeply nested schema'` |
 | Missing or wrong model key fails legibly | `chat.ts` (`configured`), `anthropic.ts` (`describeAnthropicError`) | `kubectl -n urumi logs deploy/urumi-platform-gateway \| grep 'gateway listening'` reports `llmConfigured`; messages and fixes in [docs/runbook.md](runbook.md) |
-| Confirmation before a consequential write | — | **NOT DONE.** Planned (PLAN.md §9) and not built. A member is denied write tools outright; an admin's agent can call `woo__update_order_status` with no extra confirmation step |
+| Confirmation before a consequential write | — | **NOT DONE.** Planned and not built. A member is denied write tools outright; an admin's agent can call `woo__update_order_status` with no extra confirmation step |
 | Follow-up questions can reference an earlier tool result | — | **NOT DONE.** History is turns only; intermediate tool exchanges stay server-side. Sending partial exchanges back would be malformed, so the fix is server-side session storage |
 
 ---
@@ -265,7 +265,7 @@ deliberately withheld, and the blast radius if the gateway is compromised are in
 | Item | State |
 |---|---|
 | Deployment on a real VPS | **NOT DONE.** `deploy/values-prod.yaml`, `deploy/values-platform-prod.yaml`, `scripts/vps-install.sh`, `deploy/cert-manager-issuer.yaml` and [docs/production.md](production.md) exist, and both charts render against the production values. None of it has been run on a VPS, and no public URL or TLS certificate exists |
-| Agent eval harness | **NOT DONE.** `scripts/evals/` is an empty directory. Planned in PLAN.md §12.2 |
+| Agent eval harness | **NOT DONE.** `scripts/evals/` is an empty directory. Planned |
 | Demo video | **NOT RECORDED.** The script is written: [docs/demo-script.md](demo-script.md) |
 | Admin unmasking of customer PII through the gateway | **NOT DONE.** See section 2 |
 | Confirmation before consequential agent writes | **NOT DONE.** See section 5 |
@@ -302,9 +302,8 @@ ls docs/
 
 At the time of writing: [production.md](production.md),
 [demo-script.md](demo-script.md), [runbook.md](runbook.md) and this file, plus
-[README.md](../README.md) (setup and how to drive it), [STATUS.md](../STATUS.md)
-(verified versus not done) and [PLAN.md](../PLAN.md) (the original design and
-the research findings that invalidated the obvious approach). The README links
+[README.md](../README.md) (setup and how to drive it) and
+[STATUS.md](../STATUS.md) (verified versus not done). The README links
 the system-design, MCP-internals and threat-model documents; if a link there
 404s, that document is not written yet.
 

@@ -326,7 +326,7 @@ async function principalFromOAuthToken(
  * Traefik does NOT look at Origin, so nothing covered it. This function was
  * called requireAllowedHost and its own doc comment said the spec "asks servers
  * to validate Host and Origin" -- describing a control it did not implement.
- * That is the same shape as the tool-name classifier in 67694d7: documentation
+ * That is the same shape as the tool-name classifier in fa26a7c: documentation
  * claiming a concept while the code covered a narrower case. An independent MCP
  * conformance run reported it as a failed MUST, which is how it surfaced.
  *

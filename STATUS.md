@@ -25,7 +25,7 @@ k3s version as the VPS target (v1.37.1).
 | Isolation | the store's MCP server unreachable from an unrelated namespace, and has no Ingress and no NodePort |
 | Audit | calls attributed to the right user; denials recorded, not just successes; argument digest stored rather than raw arguments |
 
-Unit tests: **96 passing** (81 gateway, 15 woo-mcp). All four services typecheck
+Unit tests: **183 passing** (168 gateway, 15 woo-mcp). All four services typecheck
 clean and the dashboard builds for production.
 
 Four more layers run outside `make verify`:

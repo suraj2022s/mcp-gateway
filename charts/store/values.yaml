@@ -99,7 +99,6 @@ mcp:
   # In-cluster traffic is plain HTTP, so we enable them with a one-line mu-plugin
   # applying the wp_is_application_passwords_available filter. Identical in local
   # and prod, rather than shipping WP_ENVIRONMENT_TYPE=local to production.
-  # See docs/decisions/0002 and PLAN.md §7.2.
   allowAppPasswordsOverHttp: true
   wpUser: mcp-bot
   timeoutMs: 15000
@@ -151,7 +150,7 @@ limitRange:
 # which is gitignored. We do NOT use the `lookup | default (randAlphaNum 24)`
 # pattern: lookup returns empty under `helm template` and `--dry-run`, which
 # silently regenerates every password and would log you out of wp-admin
-# mid-demo. See PLAN.md §10.3.
+# mid-demo.
 secrets:
   mariadbRootPassword: ""
   mariadbPassword: ""

@@ -10,4 +10,4 @@
 # cannot tell a fixture from a live credential and should not guess. The constant
 # has since been renamed to something unmistakably inert; this entry covers the
 # one commit that still carries the old spelling.
-514a322304533da2f9eab6a8c1bf992d540b1e83:services/gateway/test/secretbox-tag.test.ts:generic-api-key:31
+185502a7cc28f44bc05b69b91ef39844e82e670d:services/gateway/test/secretbox-tag.test.ts:generic-api-key:31

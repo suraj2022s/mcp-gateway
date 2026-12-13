@@ -11,8 +11,8 @@ enabled server with their own role applied, while the upstream servers' own
 credentials stay on the server side and are never readable through the API. Two
 Helm charts install the whole thing: the store chart once per store, the
 platform chart once per team, and local and production differ only in values.
-`scripts/verify-e2e.sh` asserts 26 items against a live k3d cluster and all of
-them pass; 71 unit tests cover the parts that fail quietly rather than loudly.
+`scripts/verify-e2e.sh` asserts 29 items against a live k3d cluster and all of
+them pass; 183 unit tests cover the parts that fail quietly rather than loudly.
 This document is the reasoning behind that: what was chosen, what was rejected,
 and what each choice costs.
 

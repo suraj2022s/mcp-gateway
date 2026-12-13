@@ -271,10 +271,10 @@ jobs:
 
       # Links in the documentation. A 404 in a README is a bad first impression
       # that costs nothing to prevent. lychee.toml records which URLs cannot be
-      # checked -- the CI badge 404s for an unauthenticated client because this
-      # repository is private -- rather than which ones are broken.
+      # checked, such as this repository's own CI badge, rather than which ones
+      # are broken.
       - name: lychee
-        run: lychee --no-progress README.md PLAN.md STATUS.md docs/*.md
+        run: lychee --no-progress README.md STATUS.md docs/*.md
 
       # The Postgres schema, which no tool had ever read. .squawk.toml records
       # which four rules are excluded and why -- the concurrent-index rule is

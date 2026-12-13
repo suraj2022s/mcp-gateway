@@ -34,7 +34,7 @@
  * WordPress Application Passwords authenticate in core BEFORE WooCommerce's
  * filter runs, so `authenticate()` returns early at its first line and accepts
  * the request. They are host-independent, so there is no base string to get
- * wrong. See docs/decisions/0002 and PLAN.md §7.2.
+ * wrong.
  */
 
 import type { Config } from '../config.js';

@@ -1,6 +1,6 @@
 # Urumi — WooCommerce hosting with a team MCP gateway on Kubernetes
 
-[![checks](https://github.com/suraj2022s/urumi-mcp-gateway/actions/workflows/checks.yml/badge.svg)](https://github.com/suraj2022s/urumi-mcp-gateway/actions/workflows/checks.yml)
+[![checks](https://github.com/suraj2022s/mcp-gateway/actions/workflows/checks.yml/badge.svg)](https://github.com/suraj2022s/mcp-gateway/actions/workflows/checks.yml)
 
 A WooCommerce store, an MCP server written from scratch that exposes its products
 and orders as tools, a gateway that aggregates every registered MCP server behind
@@ -511,7 +511,7 @@ docs/                  traceability, system design, MCP internals, threat
 ```bash
 make check-brief        # all 66 deliverables the brief names are present
 make lint               # helm lint, both charts render, 186 manifest invariants
-make test               # 96 unit tests and a typecheck of all four services
+make test               # 183 unit tests and a typecheck of all four services
 make verify-cold-start  # the gateway seeds itself from an EMPTY database
 make verify             # 29 assertions against the live cluster
 make check-docs         # the traceability matrix still matches the suite
